@@ -27,8 +27,12 @@ pub struct SimState {
     /// The box's soft limit: the level can never be above it.
     pub soft: [u32; 2],
     pub battery: u8,
+    /// The limit the app reports for each channel (`intensityMax`); the app holds the level to it.
+    pub caps: [Option<u32>; 2],
     /// A circuit status to report for a channel instead of the usual one (see `circuit`).
     pub circuit_override: [Option<u8>; 2],
+    /// Buttons tapped in the app that have not been sent yet (numbers 0 to 9).
+    pub taps: Vec<u8>,
     /// Every request received: (method, data).
     pub log: Vec<(String, Value)>,
     /// Frames the box has played, per channel.
@@ -43,12 +47,12 @@ pub struct SimState {
 
 impl SimState {
     pub fn new() -> Self {
-        Self { level: [0, 0], temp: [0, 0], soft: [200, 200], battery: 82, circuit_override: [None, None], log: Vec::new(), played: [Vec::new(), Vec::new()], queued: [0, 0], clears: [0, 0], attached: false, bad_frames: 0 }
+        Self { level: [0, 0], temp: [0, 0], soft: [200, 200], battery: 82, caps: [None, None], circuit_override: [None, None], taps: Vec::new(), log: Vec::new(), played: [Vec::new(), Vec::new()], queued: [0, 0], clears: [0, 0], attached: false, bad_frames: 0 }
     }
 
     /// What the box is actually outputting for a channel.
     pub fn output(&self, ch: usize) -> u32 {
-        (self.level[ch] as i64 + self.temp[ch] as i64).clamp(0, self.soft[ch] as i64) as u32
+        (self.level[ch] as i64 + self.temp[ch] as i64).clamp(0, self.soft[ch].min(self.caps[ch].unwrap_or(u32::MAX)) as i64) as u32
     }
 
     /// What the box reports for a channel's output circuit: 0 nothing detected, 1 open, 2 normal, 3 fault, 4 blocked.
@@ -91,8 +95,14 @@ fn device(s: &SimState) -> Value {
     json!({
         "id": 0, "slotId": SLOT, "name": "Coyote 3.0", "type": "COYOTE_030",
         "props": { "power": s.battery, "intensityA": s.output(0), "intensityB": s.output(1), "connectState": "connected", "channelAStatus": s.circuit(0), "channelBStatus": s.circuit(1) },
-        "slotState": { "hasDevice": true, "markLight": "yellow" },
+        "slotState": { "hasDevice": true, "markLight": "yellow", "channelA": channel_state(s, 0), "channelB": channel_state(s, 1) },
     })
+}
+
+/// What the app says about one channel's limits. A channel with no cap reports its hardware limit.
+fn channel_state(s: &SimState, ch: usize) -> Value {
+    let cap = s.caps[ch].unwrap_or(200);
+    json!({ "intensityMax": cap, "isMuted": false, "warmUpScale": 0, "comfortLimit": { "mode": "complex", "absoluteMax": cap, "comfortMax": cap * 8 / 10, "overheat": false, "overheatPercent": 0 } })
 }
 
 fn wrap(data: Value) -> Message {
@@ -161,6 +171,10 @@ pub async fn run(url: String, shared: Arc<Mutex<SimState>>, verbose: bool) -> an
                     }
                 }
                 let out = [s.output(0), s.output(1)];
+                for n in s.taps.drain(..) {
+                    if verbose { println!("[app] button {n} tapped"); }
+                    send.push(wrap(json!({ "t": "ev", "ev": "custom.action", "action": n })));
+                }
                 let circuit = [s.circuit(0), s.circuit(1)];
                 if out != last_out || circuit != last_circuit {
                     last_out = out;
@@ -266,7 +280,12 @@ fn handle_request(req: &Value, s: &mut SimState, tasks: &mut [VecDeque<Task>; 2]
 
 /// Starts a simulated app in the background and returns its shared state.
 pub fn spawn(url: String) -> (Arc<Mutex<SimState>>, tokio::task::JoinHandle<anyhow::Result<()>>) {
-    let state = Arc::new(Mutex::new(SimState::new()));
+    spawn_with(url, SimState::new())
+}
+
+/// As [`spawn`], starting from a prepared state (for example with a limit the app reports).
+pub fn spawn_with(url: String, initial: SimState) -> (Arc<Mutex<SimState>>, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let state = Arc::new(Mutex::new(initial));
     let handle = tokio::spawn(run(url, Arc::clone(&state), false));
     (state, handle)
 }

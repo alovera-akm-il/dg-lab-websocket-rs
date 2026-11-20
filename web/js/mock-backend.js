@@ -66,16 +66,17 @@
   function loadConfig() {
     var d = {
       maxIntensity: HARDWARE_MAX,
+      buttons: [null, null, null, null, null, null, null, null, null, null],
       prefs: { theme: 'system', libDur: 30, ovForm: { ch: 'AB', delta: 15, dur: 5, wf: 'SHADE', repeat: false, every: 30, times: 0 } }
     };
     try {
       var c = JSON.parse(localStorage.getItem(CONFIG_KEY));
-      if (c) { d.maxIntensity = clamp(Math.round(c.maxIntensity) || HARDWARE_MAX, 1, HARDWARE_MAX); Object.assign(d.prefs, c.prefs || {}); }
+      if (c) { d.maxIntensity = clamp(Math.round(c.maxIntensity) || HARDWARE_MAX, 1, HARDWARE_MAX); Object.assign(d.prefs, c.prefs || {}); if (Array.isArray(c.buttons) && c.buttons.length === 10) d.buttons = c.buttons; }
     } catch (e) {}
     return d;
   }
   function persistConfig() {
-    try { localStorage.setItem(CONFIG_KEY, JSON.stringify({ maxIntensity: state.limits.ceiling, prefs: state.prefs })); } catch (e) {}
+    try { localStorage.setItem(CONFIG_KEY, JSON.stringify({ maxIntensity: state.limits.ceiling, prefs: state.prefs, buttons: state.buttons })); } catch (e) {}
   }
   /** What config.json keeps for easy loading: each saved item's name and the slug its file is named after. */
   function slugify(name) { return String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'untitled'; }
@@ -111,12 +112,15 @@
       iface: 'wlp0s20f3',
       ip: '192.168.1.133'
     },
-    app: { clientId: 'c41e7b08' },
-    device: { name: 'Coyote 3.0', slotId: 'slot-0', battery: 82 },
+    // Preview the app's answers with ?mock&ping=slow or ?mock&ping=silent
+    app: { clientId: 'c41e7b08', ping: previewPing() },
+    buttons: config.buttons,
+    phone: { press: null },
+    device: { name: 'Coyote 3.0', slotId: 'slot-0', battery: new URLSearchParams(location.search).get('battery') === '0' ? null : 82 },
     limits: { ceiling: config.maxIntensity, hardware: HARDWARE_MAX },   // ceiling is saved in config.json and editable in the UI
     prefs: config.prefs,
     // base: what the person set. level: what the box reports. target: what the controller is steering the box toward.
-    channels: { A: { base: 18, level: 18, target: 18, circuit: 2 }, B: { base: 12, level: 12, target: 12, circuit: 2 } },
+    channels: { A: { base: 18, level: 18, target: 18, circuit: 2, limit: previewLimit('A') }, B: { base: 12, level: 12, target: 12, circuit: 2, limit: previewLimit('B') } },
     saved: loadSaved(),
     session: {
       name: null,                  // saved session this was loaded from or saved as
@@ -136,6 +140,10 @@
   function snapshot() {
     advanceClocks();
     var s = JSON.parse(JSON.stringify(state));
+    CHS.forEach(function (ch) {
+      var l = s.channels[ch].limit;
+      s.channels[ch].cap = l && l.cap != null ? Math.min(l.cap, s.limits.ceiling) : s.limits.ceiling;
+    });
     s.config = { dir: '~/.config/dg-lab-websocket', library: libraryIndex() };
     return s;
   }
@@ -432,6 +440,9 @@
       c.base = clamp(c.base + a.delta, 0, state.limits.ceiling);
     },
     // ----- settings and preferences (config.json) -----
+    setButton: function (a) {
+      if (a.n >= 0 && a.n < 10) { state.buttons[a.n] = a.action || null; persistConfig(); }
+    },
     setCeiling: function (a) {
       var v = clamp(Math.round(a.value), 1, HARDWARE_MAX);
       state.limits.ceiling = v;
@@ -544,7 +555,47 @@
     if (r.advanced) emitState(); else emitTick();
   }, 250);
 
+  // Preview what the app reports for a channel with ?mock&limitA=100, &mutedB=1 or &overheatA=60
+  function previewLimit(ch) {
+    var q = new URLSearchParams(location.search), cap = +q.get('limit' + ch) || 200, hot = +q.get('overheat' + ch) || 0;
+    return { cap: cap, absolute: cap, comfort: Math.round(cap * 0.8), muted: q.get('muted' + ch) === '1', overheat: hot > 0, overheatPercent: hot, warmUp: 0 };
+  }
+
+  function previewPing() {
+    var m = new URLSearchParams(location.search).get('ping');
+    if (m === 'silent') return { ms: null, avg: null, max: null, silent: 9 };
+    if (m === 'slow') return { ms: 380, avg: 310, max: 520, silent: null };
+    return { ms: 24, avg: 28, max: 61, silent: null };
+  }
+
+  // The app's ten buttons: what each does is saved in config.json; a tap runs the same commands the page would send.
+  function tapButton(n) {
+    var a = state.buttons[n], text, ok = true, ready = state.link === 'ready';
+    var both = function (sel) { return sel === 'AB' ? ['A', 'B'] : [sel]; };
+    if (!a) { text = 'Phone button ' + n + ' pressed, with nothing assigned to it'; ok = false; }
+    else if (a.do !== 'stop' && a.do !== 'cancelOverride' && a.do !== 'sessionStop' && !ready) { text = 'Phone button ' + n + ': ' + a.do + ' (not done: no box is connected)'; ok = false; }
+    else {
+      advanceClocks();
+      var chs = a.ch ? both(a.ch) : [];
+      if (a.do === 'stop') commands.stopAll({});
+      else if (a.do === 'toggle') commands[chs.some(function (c) { return state.playlists[c].status === 'playing'; }) ? 'pause' : 'play']({ ch: a.ch });
+      else if (a.do === 'next' || a.do === 'prev' || a.do === 'cancelOverride') commands[a.do]({ ch: a.ch });
+      else if (a.do === 'level') chs.forEach(function (c) { commands.bump({ ch: c, delta: a.delta }); });
+      else if (a.do === 'override') {
+        var o = state.saved.overrides.filter(function (x) { return x.name.toLowerCase() === String(a.preset).toLowerCase(); })[0];
+        if (o) commands.override({ ch: o.ch, delta: o.delta, dur: o.dur, wf: o.wf, every: o.every, times: o.times }); else ok = false;
+      }
+      else if (a.do === 'sessionToggle') commands[state.session.status === 'running' ? 'sessionPause' : 'sessionStart']({});
+      else if (a.do === 'sessionStop') commands.sessionStop({});
+      text = 'Phone button ' + n + ': ' + a.do + (ok ? '' : ' (not done)');
+    }
+    state.phone.press = { seq: (state.phone.press ? state.phone.press.seq : 0) + 1, button: n, text: text, ok: ok };
+    refreshDirty();
+    emitState();
+  }
+
   root.Backend = {
+    press: tapButton,
     subscribe: function (fn) { subs.push(fn); fn({ t: 'state', state: snapshot() }); },
     send: function (cmd, arg) {
       var fn = commands[cmd];

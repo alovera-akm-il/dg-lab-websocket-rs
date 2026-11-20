@@ -262,6 +262,57 @@ async fn the_page_sees_each_channels_circuit_status_as_the_box_reports_it() {
 }
 
 #[tokio::test]
+async fn a_button_tapped_in_the_app_runs_what_it_is_set_to_and_the_page_is_told() {
+    let (srv, mut page, app) = ready().await;
+    page.cmd("setButton", json!({ "n": 2, "action": { "do": "level", "ch": "A", "delta": 4 } })).await;
+    page.cmd("setButton", json!({ "n": 5, "action": { "do": "stop" } })).await;
+    page.until("the buttons are set", |s| s["buttons"][2]["do"] == "level" && s["buttons"][5]["do"] == "stop").await;
+    app.lock().unwrap().taps.push(2);
+    let st = page.until("the tap raised channel A and was announced", |s| s["channels"]["A"]["base"] == 4 && s["phone"]["press"]["button"] == 2).await;
+    assert_eq!(st["phone"]["press"]["ok"], true);
+    assert!(st["phone"]["press"]["text"].as_str().unwrap().contains("channel A +4"));
+    app.lock().unwrap().taps.push(5);
+    page.until("the stop button took the level back to 0", |s| s["channels"]["A"]["base"] == 0 && s["phone"]["press"]["button"] == 5).await;
+    // the choice is in config.json, so it survives a restart
+    let saved = srv.dir.load_config();
+    assert_eq!(saved.buttons.len(), 10);
+    assert!(saved.buttons[2].is_some() && saved.buttons[5].is_some());
+}
+
+#[tokio::test]
+async fn the_page_sees_how_quickly_the_app_answers() {
+    let (_srv, mut page, _app) = ready().await;
+    let st = page.until("a ping has been answered", |s| s["app"]["ping"]["ms"].is_u64()).await;
+    assert!(st["app"]["ping"]["ms"].as_u64().unwrap() < 1000);
+    assert_eq!(st["app"]["ping"]["silent"], json!(null));
+}
+
+#[tokio::test]
+async fn a_channel_the_app_limits_is_held_to_that_limit_and_the_page_is_told() {
+    let server = start().await;
+    let mut page = Page::open(server.addr).await;
+    let st = page.until("the controller to connect to the relay", |s| s["pairing"]["controllerId"].as_str().is_some_and(|i| !i.is_empty())).await;
+    let tid = st["pairing"]["controllerId"].as_str().unwrap().to_string();
+    let mut initial = SimState::new();
+    initial.caps = [Some(100), None];
+    initial.battery = 0;
+    let (app, _task) = sim::spawn_with(format!("ws://{}/v4?tid={tid}", server.addr), initial);
+    let st = page.until("the box to be ready", |s| s["link"] == "ready").await;
+
+    assert_eq!((st["channels"]["A"]["cap"].as_u64(), st["channels"]["B"]["cap"].as_u64()), (Some(100), Some(200)));
+    assert_eq!(st["channels"]["A"]["limit"]["cap"], 100);
+    assert_eq!(st["device"]["battery"], json!(null), "a battery of 0 is not shown as a reading");
+
+    page.cmd("intensity", json!({ "ch": "A", "target": 150 })).await;
+    let st = page.until("A at its limit", |s| s["channels"]["A"]["base"] == 100).await;
+    assert_eq!(st["channels"]["A"]["base"], 100);
+    // the box really is at the limit, not left chasing 150
+    page.until("the box reports 100", |s| s["channels"]["A"]["level"] == 100 && s["channels"]["A"]["target"] == 100).await;
+    sleep(Duration::from_millis(600)).await;
+    assert_eq!(app.lock().unwrap().output(0), 100);
+}
+
+#[tokio::test]
 async fn stop_sets_everything_to_zero_and_empties_the_boxs_queues() {
     let (_server, mut page, app) = ready().await;
     page.cmd("add", json!({ "ch": "A", "wf": "TIDE", "dur": 60, "level": 0 })).await;

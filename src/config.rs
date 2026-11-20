@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::model::HARDWARE_MAX;
+use crate::{buttons::{self, ButtonAction}, model::HARDWARE_MAX};
 
 pub const CONFIG_VERSION: u32 = 1;
 
@@ -114,6 +114,9 @@ pub struct Config {
     pub relay_url: Option<String>,
     pub public_host: Option<String>,
     pub prefs: Prefs,
+    /// What each of the app's ten buttons does (see `buttons.rs`).
+    #[serde(deserialize_with = "buttons::lenient")]
+    pub buttons: Vec<Option<ButtonAction>>,
     pub log: LogSettings,
     pub library: LibraryIndex,
 }
@@ -130,6 +133,7 @@ impl Default for Config {
             relay_url: None,
             public_host: None,
             prefs: Prefs::default(),
+            buttons: buttons::none(),
             log: LogSettings::default(),
             library: LibraryIndex::default(),
         }
@@ -143,6 +147,7 @@ impl Config {
         if !matches!(self.prefs.theme.as_str(), "system" | "light" | "dark") {
             self.prefs.theme = "system".into();
         }
+        self.buttons = buttons::fit(std::mem::take(&mut self.buttons));
         if self.port == 0 {
             self.port = 4000;
         }

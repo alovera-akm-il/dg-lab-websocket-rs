@@ -9,7 +9,7 @@
 //! turn of the wheel on the box is adopted as the new base level rather than fought.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,12 +20,20 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, info, warn};
 
 use crate::{
+    buttons::ButtonAction,
     config::{Config, ConfigDir, OverrideMode, OvForm},
     model::*,
     protocol,
     store::{Library, SavedChannel, SavedOverride, SavedPlaylist, SavedSession, Workspace, save_workspace},
     wave,
 };
+
+/// How often the app is pinged while it is attached.
+const PING_EVERY: Duration = Duration::from_secs(3);
+/// Silence from the app for this long is shown as "not responding".
+const PING_STALL: Duration = Duration::from_secs(6);
+/// How many ping times the average and the maximum are taken over.
+const PING_KEEP: usize = 10;
 
 /// How far ahead of the play cursor frames are queued on the box.
 const LOOKAHEAD_MS: i64 = 2000;
@@ -114,6 +122,8 @@ enum Command {
     StopAll {},
     SetCeiling { value: u32 },
     SetPrefs { theme: Option<String>, lib_dur: Option<u32>, ov_form: Option<OvForm> },
+    /// What one of the app's ten buttons does; no action clears it.
+    SetButton { n: usize, action: Option<ButtonAction> },
     /// Sent by the design preview only; ignored here.
     SetLink {},
     SetSpeed {},
@@ -400,6 +410,30 @@ impl Chan {
 enum Pending {
     Step(Ch),
     Devices,
+    /// A ping to the app, and when it was sent.
+    Ping(Instant),
+}
+
+/// How the app answers pings: the round trip, and whether it has gone quiet.
+#[derive(Default)]
+struct PingStats {
+    /// When the last ping was sent, and its request id while no reply has come.
+    sent: Option<Instant>,
+    req: Option<String>,
+    attached: Option<Instant>,
+    last_reply: Option<Instant>,
+    /// Milliseconds of the latest replies, newest last.
+    recent: VecDeque<u32>,
+    /// Seconds since the last reply, once that is long enough to show.
+    stalled: Option<u64>,
+}
+
+/// The last tap on one of the app's buttons, for the page to announce.
+struct Press {
+    seq: u64,
+    button: u64,
+    text: String,
+    ok: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -445,6 +479,10 @@ pub struct Engine {
     ovs: [Option<Override>; 2],
     session: Session,
 
+    ping: PingStats,
+    press: Option<Press>,
+    press_seq: u64,
+
     out: mpsc::UnboundedSender<Value>,
     events: broadcast::Sender<Arc<str>>,
     latest: watch::Sender<Arc<str>>,
@@ -488,6 +526,9 @@ impl Engine {
             lists: [Playlist::new(), Playlist::new()],
             ovs: [None, None],
             session: Session { name: None, dirty: false, length_s: workspace.session.length, status: SessStatus::Stopped, elapsed_ms: 0 },
+            ping: PingStats::default(),
+            press: None,
+            press_seq: 0,
             out,
             events: events.clone(),
             latest,
@@ -536,6 +577,19 @@ impl Engine {
         self.cfg.max_intensity
     }
 
+    /// The highest level the app says a channel can have (`slotState.channelX.intensityMax`), if it says. A report of 0
+    /// is taken as "not known yet", since a cap of 0 would make the channel unusable.
+    fn device_cap(&self, ch: Ch) -> Option<u32> {
+        let key = if ch == Ch::A { "channelA" } else { "channelB" };
+        let v = self.active_device()?.slot_state.get(key)?.get("intensityMax")?.as_u64()?;
+        (v > 0).then(|| v.min(HARDWARE_MAX as u64) as u32)
+    }
+
+    /// The most a channel is ever asked for: the server's max intensity, or the app's own limit if that is lower.
+    fn cap(&self, ch: Ch) -> u32 {
+        self.max().min(self.device_cap(ch).unwrap_or(u32::MAX))
+    }
+
     fn ready(&self) -> bool {
         self.active.is_some()
     }
@@ -550,8 +604,8 @@ impl Engine {
         }
     }
 
-    fn clamp_level(&self, v: i64) -> u32 {
-        v.clamp(0, self.max() as i64) as u32
+    fn clamp_level(&self, ch: Ch, v: i64) -> u32 {
+        v.clamp(0, self.cap(ch) as i64) as u32
     }
 
     /// What the channel outputs with no override: the base level plus the level of the item that is playing.
@@ -561,7 +615,7 @@ impl Engine {
             Some(it) if p.status == PlStatus::Playing || p.held => it.level as i64,
             _ => 0,
         };
-        self.clamp_level(self.chans[ch.idx()].base as i64 + off)
+        self.clamp_level(ch, self.chans[ch.idx()].base as i64 + off)
     }
 
     /// The level the controller steers the box toward. None while the app's own temporary change is in effect.
@@ -569,7 +623,7 @@ impl Engine {
         match &self.ovs[ch.idx()] {
             Some(o) if o.phase == OvPhase::Active => match self.cfg.override_mode {
                 OverrideMode::Temp => None,
-                OverrideMode::Step => Some(self.clamp_level(self.plain_target(ch) as i64 + o.applied as i64)),
+                OverrideMode::Step => Some(self.clamp_level(ch, self.plain_target(ch) as i64 + o.applied as i64)),
             },
             _ => Some(self.plain_target(ch)),
         }
@@ -787,7 +841,7 @@ impl Engine {
 
     /// The box reported a level for a channel.
     fn on_level(&mut self, ch: Ch, new: u32, _now: Instant) {
-        let max = self.max();
+        let max = self.cap(ch);
         let plain_off = {
             let p = &self.lists[ch.idx()];
             match p.cur() {
@@ -826,10 +880,11 @@ impl Engine {
     fn start_run(&mut self, ch: Ch) -> bool {
         let Some(slot) = self.slot() else { return false };
         let plain = self.plain_target(ch);
+        let cap = self.cap(ch);
         let Some(o) = self.ovs[ch.idx()].as_mut() else { return false };
         let Some(w) = wave::get(&o.wf) else { return false };
         // never ask for more than the level can take: stay between 0 and the max
-        let target = (plain as i64 + o.delta as i64).clamp(0, self.cfg.max_intensity as i64);
+        let target = (plain as i64 + o.delta as i64).clamp(0, cap as i64);
         o.applied = (target - plain as i64) as i32;
         o.phase = OvPhase::Active;
         o.elapsed_ms = 0;
@@ -945,6 +1000,16 @@ impl Engine {
         for (ch, v) in levels {
             self.on_level(ch, v, now);
         }
+        // the app's own limit for a channel can come down (it is set in the app), and the base cannot stay above it
+        for ch in Ch::BOTH {
+            let cap = self.cap(ch);
+            let c = &mut self.chans[ch.idx()];
+            if c.base > cap {
+                info!("channel {} is limited to {cap} by the app; its base level comes down from {}", ch.name(), c.base);
+                c.base = cap;
+                self.dirty = true;
+            }
+        }
     }
 
     /// The box went away: nothing can be sent, so everything stops where it is.
@@ -974,11 +1039,16 @@ impl Engine {
             NetEvent::Closed => {
                 self.controller_id = None;
                 self.clients.clear();
+                self.reset_ping();
                 self.refresh_device(now);
                 self.dirty = true;
             }
             NetEvent::Attached(id) => {
                 info!("app attached: {id}");
+                if self.clients.is_empty() {
+                    self.reset_ping();
+                    self.ping.attached = Some(now);
+                }
                 self.clients.push(Client { id: id.clone(), devices: Vec::new() });
                 self.send_to(&id, "devices.get", None, Some(Pending::Devices));
                 self.dirty = true;
@@ -986,6 +1056,9 @@ impl Engine {
             NetEvent::Detached(id) => {
                 info!("app detached: {id}");
                 self.clients.retain(|c| c.id != id);
+                if self.clients.is_empty() {
+                    self.reset_ping();
+                }
                 self.refresh_device(now);
                 self.dirty = true;
             }
@@ -1022,13 +1095,119 @@ impl Engine {
                     self.dirty = true;
                 }
             }
+            Some(Pending::Ping(sent)) => {
+                let ms = now.saturating_duration_since(sent).as_millis().min(u32::MAX as u128) as u32;
+                self.ping.req = None;
+                self.ping.last_reply = Some(now);
+                self.ping.recent.push_back(ms);
+                if self.ping.recent.len() > PING_KEEP {
+                    self.ping.recent.pop_front();
+                }
+                self.dirty = true;
+            }
             None => {}
         }
     }
 
+    // ---------- the app's health ----------
+
+    fn reset_ping(&mut self) {
+        if let Some(id) = self.ping.req.take() {
+            self.pending.remove(&id);
+        }
+        self.ping = PingStats::default();
+        self.dirty = true;
+    }
+
+    /// Pings the app every few seconds, and notes when it stops answering. A phone that has gone to sleep or lost its
+    /// Wi-Fi would otherwise look connected for the half minute it takes the socket to time out.
+    fn update_ping(&mut self, now: Instant) {
+        let Some(app) = self.clients.first().map(|c| c.id.clone()) else { return };
+        if self.ping.sent.is_none_or(|t| now.saturating_duration_since(t) >= PING_EVERY) {
+            if let Some(old) = self.ping.req.take() {
+                self.pending.remove(&old);
+            }
+            self.send_to(&app, "ping", None, Some(Pending::Ping(now)));
+            self.ping.req = Some(self.next_req.to_string());
+            self.ping.sent = Some(now);
+        }
+        let since = self.ping.last_reply.or(self.ping.attached).unwrap_or(now);
+        let silent = now.saturating_duration_since(since);
+        let stalled = (silent >= PING_STALL).then_some(silent.as_secs());
+        if stalled != self.ping.stalled {
+            if stalled.is_some() && self.ping.stalled.is_none() {
+                warn!("the app has not answered a ping for {} s", silent.as_secs());
+            }
+            self.ping.stalled = stalled;
+            self.dirty = true;
+        }
+    }
+
+    fn ping_json(&self) -> Value {
+        let r = &self.ping.recent;
+        let avg = (!r.is_empty()).then(|| (r.iter().map(|&m| m as u64).sum::<u64>() / r.len() as u64) as u32);
+        json!({ "ms": r.back(), "avg": avg, "max": r.iter().max(), "silent": self.ping.stalled })
+    }
+
+    // ---------- the app's buttons ----------
+
+    fn press_button(&mut self, n: u64, now: Instant) {
+        let action = usize::try_from(n).ok().and_then(|i| self.cfg.buttons.get(i).cloned()).flatten();
+        let (text, ok) = match action {
+            None => (format!("Phone button {n} pressed, with nothing assigned to it"), false),
+            Some(a) if a.needs_box() && !self.ready() => (format!("Phone button {n}: {} (not done: no box is connected)", a.describe()), false),
+            Some(a) => {
+                let done = self.run_button(&a, now);
+                (format!("Phone button {n}: {}{}", a.describe(), if done { "" } else { " (not done)" }), done)
+            }
+        };
+        info!("{text}");
+        self.press_seq += 1;
+        self.press = Some(Press { seq: self.press_seq, button: n, text, ok });
+        self.dirty = true;
+    }
+
+    /// Runs the action as the commands the page would send. False if there was nothing for it to do.
+    fn run_button(&mut self, action: &ButtonAction, now: Instant) -> bool {
+        let sel = |ch: ChSel| match ch {
+            ChSel::A => "A",
+            ChSel::B => "B",
+            ChSel::AB => "AB",
+        };
+        let cmds: Vec<Value> = match action {
+            ButtonAction::Stop => vec![json!({ "cmd": "stopAll", "arg": {} })],
+            ButtonAction::Toggle { ch } => {
+                let playing = ChSel::channels(Some(*ch)).into_iter().any(|c| self.lists[c.idx()].status == PlStatus::Playing);
+                vec![json!({ "cmd": if playing { "pause" } else { "play" }, "arg": { "ch": sel(*ch) } })]
+            }
+            ButtonAction::Next { ch } => vec![json!({ "cmd": "next", "arg": { "ch": sel(*ch) } })],
+            ButtonAction::Prev { ch } => vec![json!({ "cmd": "prev", "arg": { "ch": sel(*ch) } })],
+            ButtonAction::CancelOverride { ch } => vec![json!({ "cmd": "cancelOverride", "arg": { "ch": sel(*ch) } })],
+            // a channel held by an override keeps its level until the override ends, so it is left out
+            ButtonAction::Level { ch, delta } => ChSel::channels(Some(*ch))
+                .into_iter()
+                .filter(|c| self.ovs[c.idx()].is_none())
+                .map(|c| json!({ "cmd": "bump", "arg": { "ch": c.name(), "delta": delta } }))
+                .collect(),
+            ButtonAction::Override { preset } => match self.library.overrides.iter().find(|o| o.name.eq_ignore_ascii_case(preset)) {
+                Some(o) => vec![json!({ "cmd": "override", "arg": { "ch": o.ch, "delta": o.delta, "dur": o.dur, "wf": o.wf, "every": o.every, "times": o.times } })],
+                None => Vec::new(),
+            },
+            ButtonAction::SessionToggle => {
+                vec![json!({ "cmd": if self.session.status == SessStatus::Running { "sessionPause" } else { "sessionStart" }, "arg": {} })]
+            }
+            ButtonAction::SessionStop => vec![json!({ "cmd": "sessionStop", "arg": {} })],
+        };
+        let any = !cmds.is_empty();
+        for c in cmds {
+            self.command(c, now);
+        }
+        any
+    }
     fn set_devices(&mut self, client: &str, list: &Value) {
         let Some(arr) = list.as_array() else { return };
-        let devices = arr.iter().filter_map(parse_device).collect();
+        let devices: Vec<Device> = arr.iter().filter_map(parse_device).collect();
+        devices.iter().for_each(log_device);
         if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
             c.devices = devices;
         }
@@ -1045,6 +1224,7 @@ impl Engine {
             "devices.patch" => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
                     for d in ev.get("added").and_then(Value::as_array).into_iter().flatten().filter_map(parse_device) {
+                        log_device(&d);
                         match c.devices.iter_mut().find(|x| x.slot_id == d.slot_id) {
                             Some(existing) => *existing = d,
                             None => c.devices.push(d),
@@ -1061,6 +1241,9 @@ impl Engine {
                         let Some(id) = s.get("slotId").and_then(Value::as_str) else { continue };
                         if let Some(d) = c.devices.iter_mut().find(|d| d.slot_id == id) {
                             if let Some(p) = s.get("props") {
+                                if let Some(power) = p.get("power") {
+                                    info!("device {id} reports battery {power}");
+                                }
                                 protocol::deep_merge(&mut d.props, p);
                             }
                             if let Some(p) = s.get("slotState") {
@@ -1069,6 +1252,14 @@ impl Engine {
                         }
                     }
                 }
+            }
+            "custom.action" => {
+                // a button tapped in the app: numbered 0 to 9, with no meaning of its own
+                match ev.get("action").and_then(Value::as_u64).filter(|&n| n < crate::buttons::BUTTONS as u64) {
+                    Some(n) => self.press_button(n, now),
+                    None => warn!("app {client} sent a custom action that is not 0 to 9: {ev}"),
+                }
+                return;
             }
             _ => return,
         }
@@ -1265,13 +1456,14 @@ impl Engine {
             Command::CancelOverride { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.cancel_override(c, true)),
             Command::Intensity { ch, target } => {
                 if self.ready() && self.ovs[ch.idx()].is_none() {
-                    self.chans[ch.idx()].base = target.min(self.max());
+                    self.chans[ch.idx()].base = target.min(self.cap(ch));
                 }
             }
             Command::Bump { ch, delta } => {
                 if self.ready() && self.ovs[ch.idx()].is_none() {
+                    let cap = self.cap(ch);
                     let c = &mut self.chans[ch.idx()];
-                    c.base = (c.base as i64 + delta as i64).clamp(0, self.cfg.max_intensity as i64) as u32;
+                    c.base = (c.base as i64 + delta as i64).clamp(0, cap as i64) as u32;
                 }
             }
             Command::StopAll {} => self.stop_all(),
@@ -1287,6 +1479,12 @@ impl Engine {
                     self.cfg.prefs.ov_form = f;
                 }
                 self.persist_config();
+            }
+            Command::SetButton { n, action } => {
+                if n < self.cfg.buttons.len() {
+                    self.cfg.buttons[n] = action.and_then(ButtonAction::normalized);
+                    self.persist_config();
+                }
             }
             Command::SetLink {} | Command::SetSpeed {} => {}
         }
@@ -1500,6 +1698,7 @@ impl Engine {
 
     fn persist_config(&mut self) {
         self.saved.prefs = self.cfg.prefs.clone();
+        self.saved.buttons = self.cfg.buttons.clone();
         self.saved.library = self.library.index();
         if let Err(e) = self.dir.save_config(&self.saved) {
             warn!("could not write config.json: {e:#}");
@@ -1550,6 +1749,7 @@ impl Engine {
     // ---------- after every message ----------
 
     fn after(&mut self, now: Instant) {
+        self.update_ping(now);
         if self.dirty || self.ws_dirty {
             self.refresh_dirty();
         }
@@ -1615,6 +1815,8 @@ impl Engine {
         let chan = |ch: Ch| {
             let c = &self.chans[ch.idx()];
             json!({
+                "cap": self.cap(ch),
+                "limit": self.limit_json(ch),
                 "base": c.base, "level": c.level.unwrap_or(0), "target": self.goal(ch).unwrap_or_else(|| c.level.unwrap_or(0)),
                 "circuit": dev.and_then(|d| d.props.get(if ch == Ch::A { "channelAStatus" } else { "channelBStatus" })).and_then(Value::as_u64),
             })
@@ -1622,7 +1824,8 @@ impl Engine {
         let device = json!({
             "name": dev.map_or("Coyote 3.0", |d| d.name.as_str()),
             "slotId": self.active.as_ref().map_or("", |a| a.slot.as_str()),
-            "battery": dev.and_then(|d| d.props.get("power").cloned()).unwrap_or(Value::Null),
+            // the app sends 0 for a battery it has not read, along with zeros for the version and label
+            "battery": dev.and_then(|d| d.props.get("power")).filter(|p| p.as_u64() != Some(0)).cloned().unwrap_or(Value::Null),
         });
         let tid = self.controller_id.clone().unwrap_or_default();
         let url = if tid.is_empty() { String::new() } else { format!("{}?tid={}", self.pairing.ws_base, tid) };
@@ -1632,7 +1835,9 @@ impl Engine {
                 "link": self.link(),
                 "clockRate": 1,
                 "pairing": { "url": url, "qr": format!("/api/qr.svg?tid={tid}"), "controllerId": tid, "iface": self.pairing.iface, "ip": self.pairing.ip },
-                "app": { "clientId": self.clients.first().map_or("", |c| c.id.as_str()) },
+                "app": { "clientId": self.clients.first().map_or("", |c| c.id.as_str()), "ping": self.ping_json() },
+                "buttons": self.cfg.buttons,
+                "phone": { "press": self.press.as_ref().map(|p| json!({ "seq": p.seq, "button": p.button, "text": p.text, "ok": p.ok })) },
                 "device": device,
                 "limits": { "ceiling": self.max(), "hardware": HARDWARE_MAX },
                 "prefs": self.cfg.prefs,
@@ -1643,6 +1848,21 @@ impl Engine {
                 "overrides": { "A": self.override_json(Ch::A), "B": self.override_json(Ch::B) },
                 "config": { "dir": self.dir_display(), "library": self.library.index() },
             }
+        })
+    }
+
+    /// What the app says about a channel's limits and state, or null if it has not said.
+    fn limit_json(&self, ch: Ch) -> Value {
+        let key = if ch == Ch::A { "channelA" } else { "channelB" };
+        let Some(c) = self.active_device().and_then(|d| d.slot_state.get(key)).filter(|c| c.as_object().is_some_and(|o| !o.is_empty())) else { return Value::Null };
+        json!({
+            "cap": self.device_cap(ch),
+            "absolute": c.pointer("/comfortLimit/absoluteMax"),
+            "comfort": c.pointer("/comfortLimit/comfortMax"),
+            "muted": c.get("isMuted").and_then(Value::as_bool).unwrap_or(false),
+            "overheat": c.pointer("/comfortLimit/overheat").and_then(Value::as_bool).unwrap_or(false),
+            "overheatPercent": c.pointer("/comfortLimit/overheatPercent"),
+            "warmUp": c.get("warmUpScale"),
         })
     }
 
@@ -1698,6 +1918,11 @@ fn log_err(r: anyhow::Result<()>, what: &str) {
     if let Err(e) = r {
         warn!("problem {what}: {e:#}");
     }
+}
+
+/// Records what the app says about a device, in full: the properties differ between devices and app versions.
+fn log_device(d: &Device) {
+    info!("device {} ({}, {}): props {} slotState {}", d.slot_id, d.name, d.kind, d.props, d.slot_state);
 }
 
 fn parse_device(v: &Value) -> Option<Device> {

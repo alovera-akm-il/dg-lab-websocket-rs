@@ -91,7 +91,9 @@
   function base(ch) { return state.channels[ch].base; }
   function currentItem(ch) { var p = pl(ch); return p.items[p.index] || null; }
   /** What a channel outputs while `it` plays: the base level plus the item's own level, within the ceiling. */
-  function effLevel(ch, it) { return clamp(base(ch) + (it.level || 0), 0, ceiling()); }
+  function effLevel(ch, it) { return clamp(base(ch) + (it.level || 0), 0, capOf(ch)); }
+  /** The most a channel can be at: the max intensity, or the app's own limit for it if that is lower. */
+  function capOf(ch) { return state ? state.channels[ch].cap : 60; }
   /**
    * The highest level currently in play on either channel (never below 20). Strips and the scope draw heights against
    * this, not against the max intensity, so shapes stay readable when the max is 200 and the levels in use are small.
@@ -102,7 +104,7 @@
     CHS.forEach(function (ch) {
       pl(ch).items.forEach(function (it) { m = Math.max(m, effLevel(ch, it)); });
       var o = state.overrides[ch], it = currentItem(ch);
-      if (o) m = Math.max(m, clamp((it ? effLevel(ch, it) : base(ch)) + o.delta, 0, ceiling()));
+      if (o) m = Math.max(m, clamp((it ? effLevel(ch, it) : base(ch)) + o.delta, 0, capOf(ch)));
     });
     vmax = m;
   }
@@ -224,13 +226,82 @@
     $('#deviceSub').text(s.link === 'ready'
       ? 'Connected through app ' + s.app.clientId
       : 'App ' + s.app.clientId + ' is connected. In the app, connect to the box over Bluetooth.');
-    if (s.link === 'ready' && s.device.battery != null) {
-      $('#battery').prop('hidden', false);
+    renderPing();
+    var haveBattery = s.link === 'ready' && s.device.battery != null;
+    $('#battery').prop('hidden', !haveBattery);
+    $('#batteryNone').prop('hidden', s.link !== 'ready' || haveBattery);
+    if (haveBattery) {
       $('#batteryFill').css('width', s.device.battery + '%');
       $('#batteryTxt').text(s.device.battery + '%');
-    } else {
-      $('#battery').prop('hidden', true);
     }
+  }
+
+  /** How quickly the app answers, and whether it has stopped answering. */
+  function renderPing() {
+    var pg = state.app.ping, $p = $('#appPing');
+    var show = state.link !== 'waiting' && pg && (pg.silent != null || pg.ms != null);
+    $p.prop('hidden', !show);
+    if (!show) return;
+    var st = 'normal', txt, tip = '';
+    if (pg.silent != null) { st = 'fault'; txt = 'App not responding for ' + pg.silent + ' s'; tip = 'The app has not answered a ping. The phone may have gone to sleep or lost its Wi-Fi.'; }
+    else {
+      txt = 'App answers in ' + pg.ms + ' ms';
+      if (pg.ms >= 300) st = 'open';
+      tip = 'Round trip to the app on the phone. Average ' + pg.avg + ' ms, slowest ' + pg.max + ' ms over the last replies.';
+    }
+    $('#appPingDot').attr({ 'data-state': st, title: tip });
+    $('#appPingTxt').text(txt);
+  }
+
+  // ---------- the phone's buttons ----------
+  var BTN_TYPES = [
+    ['', 'Nothing'], ['stop', 'Stop everything'], ['toggle', 'Pause or resume'], ['next', 'Next item'], ['prev', 'Previous item'],
+    ['level', 'Change the level'], ['override', 'Run an override preset'], ['cancelOverride', 'Cancel overrides'],
+    ['sessionToggle', 'Start or pause the session'], ['sessionStop', 'Stop the session']
+  ];
+  var BTN_CH = ['toggle', 'next', 'prev', 'level', 'cancelOverride'];
+  var BTN_STEPS = [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5];
+  var lastPressSeq = null;
+
+  function opts(list, cur) {
+    return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(cur) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('');
+  }
+  function renderButtons() {
+    var presets = state.saved.overrides.map(function (o) { return o.name; });
+    $('#btnMap').html(state.buttons.map(function (a, n) {
+      var type = a ? a.do : '', row = '<li data-n="' + n + '"><span class="bm-n">' + n + '</span><div class="bm-opts">';
+      row += '<select class="form-select form-select-sm bm-do" aria-label="Button ' + n + ' does">' + opts(BTN_TYPES, type) + '</select>';
+      if (BTN_CH.indexOf(type) >= 0) row += '<select class="form-select form-select-sm bm-ch" aria-label="Button ' + n + ' channel">' + opts([['A', 'Channel A'], ['B', 'Channel B'], ['AB', 'Both']], a.ch) + '</select>';
+      if (type === 'level') row += '<select class="form-select form-select-sm bm-delta" aria-label="Button ' + n + ' step">' + opts(BTN_STEPS.map(function (d) { return [d, (d > 0 ? '+' : '\u2212') + Math.abs(d)]; }), a.delta) + '</select>';
+      if (type === 'override') {
+        var cur = presets.indexOf(a.preset) >= 0 ? a.preset : '';
+        row += presets.length
+          ? '<select class="form-select form-select-sm bm-preset" aria-label="Button ' + n + ' preset">' + (cur ? '' : '<option value="" selected>Choose a preset</option>') + opts(presets.map(function (p) { return [p, p]; }), cur) + '</select>'
+          : '<span class="fine">No override presets saved yet.</span>';
+      }
+      return row + '</div></li>';
+    }).join(''));
+  }
+  /** Reads one row's selects back into an action. */
+  function buttonAction($li) {
+    var t = $li.find('.bm-do').val();
+    if (!t) return null;
+    var a = { do: t }, ch = $li.find('.bm-ch').val();
+    if (BTN_CH.indexOf(t) >= 0) a.ch = ch || 'A';
+    if (t === 'level') a.delta = +($li.find('.bm-delta').val() || 1);
+    if (t === 'override') { a.preset = $li.find('.bm-preset').val() || (state.saved.overrides[0] || {}).name; if (!a.preset) return null; }
+    return a;
+  }
+  /** Announces a tap on one of the app's buttons, once. */
+  function announcePress() {
+    var p = state.phone && state.phone.press;
+    if (!p) { if (lastPressSeq === null) lastPressSeq = 0; return; }
+    if (lastPressSeq !== null && p.seq !== lastPressSeq) {
+      toast(p.text);
+      var $li = $('#btnMap li[data-n="' + p.button + '"]').addClass('hit');
+      setTimeout(function () { $li.removeClass('hit'); }, 1200);
+    }
+    lastPressSeq = p.seq;
   }
 
   /** What can be pressed right now: transport needs a box and items; levels are locked while an override owns the channel. */
@@ -272,6 +343,19 @@
     $e.attr({ 'data-state': info[0], title: info[2] }).find('span').text(info[1]);
   }
 
+  /** What the app says about a channel's own limits: a cap below the max intensity, muted, overheated. */
+  function renderLimit($c, c) {
+    var l = c.limit, bits = [];
+    if (state.link === 'ready' && l) {
+      if (l.cap != null && l.cap < state.limits.ceiling) {
+        bits.push('The app limits this channel to ' + l.cap + (l.comfort != null && l.absolute != null ? ' (comfort limit ' + l.comfort + ', absolute limit ' + l.absolute + ')' : '') + '.');
+      }
+      if (l.muted) bits.push('Muted in the app.');
+      if (l.overheat) bits.push('Overheated: the app holds the output at ' + (l.overheatPercent != null ? l.overheatPercent + '%' : 'a reduced level') + '.');
+    }
+    $c.find('[data-limit]').prop('hidden', !bits.length).text(bits.join(' '));
+  }
+
   function renderOutput() {
     var lim = state.limits;
     $('#ceilingNote').html('Playlist items add to or remove from this base. Output never goes above the max intensity of ' + lim.ceiling + '. <button type="button" class="link-btn" data-bs-toggle="modal" data-bs-target="#settingsModal">Change it in Settings</button>.');
@@ -283,7 +367,8 @@
       $c.find('[data-level]').text(c.base);
       $c.find('[data-set]').text(cap);
       renderCircuit($c, c.circuit, state.link === 'ready');
-      $r.attr('max', lim.ceiling);
+      renderLimit($c, c);
+      $r.attr('max', c.cap);
       if (!$r.is(':active') && document.activeElement !== $r[0]) $r.val(c.base);
       setFill($r);
     });
@@ -635,7 +720,7 @@
         if (o < e) {
           // the level the playlist will be at when this run starts, plus or minus the override's change
           var lc = locate(ch, Math.max(s, 0) - held, pos), at = lc ? pl(ch).items[lc.i] : currentItem(ch);
-          var lvl = clamp((at ? effLevel(ch, at) : base(ch)) + ov.delta, 0, ceiling());
+          var lvl = clamp((at ? effLevel(ch, at) : base(ch)) + ov.delta, 0, capOf(ch));
           return { v: Wave.at(wfById[ov.wf], o - s) * ampScale(lvl), key: 'ov' + k, label: 'Override ' + fmtDelta(ov.delta), ov: true };
         }
         held += e - Math.max(s, 0);
@@ -936,6 +1021,12 @@
     document.getElementById('settingsModal').addEventListener('show.bs.modal', function () { setMax = state.limits.ceiling; paintSetMax(); });
     $('#setMax').on('input', function () { setMax = +this.value; paintSetMax(); });
     $('#settingsModal').on('click', '[data-maxbump]', function () { setMax = clamp(setMax + (+$(this).data('maxbump')), 1, state.limits.hardware); paintSetMax(); });
+    $('#btnMap').on('change', 'select', function () {
+      var $li = $(this).closest('li');
+      if ($li.find('.bm-do').val() === 'override' && !state.saved.overrides.length) { toast('Save an override preset first.'); renderButtons(); return; }
+      send('setButton', { n: +$li.data('n'), action: buttonAction($li) });
+    });
+    $('#mockbar').on('click', '[data-mock-press]', function () { if (Backend.press) Backend.press(+$(this).data('mock-press')); });
     $('#btnSetMax').on('click', function () { sendThen('setCeiling', { value: setMax }, 'Max intensity saved: ' + setMax); });
     $('#setTheme').on('click', 'button', function () { setPrefs({ theme: $(this).data('theme') }); });
 
@@ -1002,7 +1093,7 @@
     update('out', [state.channels, state.limits, state.link, CHS.map(function (ch) { var o = state.overrides[ch], p = pl(ch); return [o && o.phase === 'active' ? o.delta : null, p.status, p.held, p.index]; })], renderOutput);
     CHS.forEach(function (ch) {
       var p = pl(ch);
-      update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, vmax], function () { renderList(ch); });
+      update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, capOf(ch), vmax], function () { renderList(ch); });
     });
     update('menus', [state.saved, state.session.name, state.session.dirty, CHS.map(function (ch) { var p = pl(ch); return [p.name, p.dirty, p.items.length]; })], renderMenus);
     update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, CHS.map(function (ch) { return pl(ch).items.length; })], renderSession);
@@ -1015,6 +1106,8 @@
     }
     update('theme', state.prefs.theme, function () { themePref = state.prefs.theme; applyTheme(); });
     update('settings', [state.limits, state.config], renderSettings);
+    update('buttons', [state.buttons, state.saved.overrides.map(function (o) { return o.name; })], renderButtons);
+    announcePress();
     if ($('#settingsModal').hasClass('show')) paintSetMax();   // the drop warning follows the base levels while the dialog is open
     update('ovceil', [state.limits.ceiling, prefsApplied], renderOvForm);
     updateProgress();

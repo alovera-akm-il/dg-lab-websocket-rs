@@ -28,6 +28,12 @@ struct Sim {
     hold_reports: bool,
     /// Never answer anything, as if the app had hung.
     silent: bool,
+    /// The cap the app reports for each channel (`intensityMax`), if it reports one.
+    caps: [Option<u32>; 2],
+    /// The battery the app reports.
+    battery: u32,
+    /// The request id of the latest ping, so a test can answer it late.
+    last_ping: Option<String>,
     /// Every request the engine sent, in order: (method, data).
     log: Vec<(String, Value)>,
 }
@@ -52,13 +58,20 @@ impl Sim {
         let now = Instant::now();
         let pairing = Pairing { ws_base: "ws://192.168.1.133:4000/v4".into(), iface: "wlp0s20f3".into(), ip: "192.168.1.133".into() };
         let (e, _handle, _rx) = Engine::new(cfg, saved, dir.clone(), library, ws, pairing, out_tx, now);
-        Sim { e, out, now, dir, levels: [0, 0], soft: [200, 200], kind: "COYOTE_030", hold_reports: false, silent: false, log: Vec::new() }
+        Sim { e, out, now, dir, levels: [0, 0], soft: [200, 200], kind: "COYOTE_030", hold_reports: false, silent: false, caps: [None, None], battery: 82, last_ping: None, log: Vec::new() }
     }
 
     fn device(&self) -> Value {
         json!({ "slotId": SLOT, "name": "Coyote 3.0", "type": self.kind,
-                "props": { "intensityA": self.levels[0], "intensityB": self.levels[1], "power": 82 },
-                "slotState": { "hasDevice": true, "markLight": "yellow" } })
+                "props": { "intensityA": self.levels[0], "intensityB": self.levels[1], "power": self.battery },
+                "slotState": { "hasDevice": true, "markLight": "yellow", "channelA": self.channel_state(0), "channelB": self.channel_state(1) } })
+    }
+
+    fn channel_state(&self, ch: usize) -> Value {
+        match self.caps[ch] {
+            Some(cap) => json!({ "intensityMax": cap, "isMuted": false, "warmUpScale": 0, "comfortLimit": { "absoluteMax": cap, "comfortMax": cap / 2, "overheat": false, "overheatPercent": 0 } }),
+            None => json!({}),
+        }
     }
 
     fn net(&mut self, ev: NetEvent) {
@@ -103,10 +116,14 @@ impl Sim {
                 let data = f["data"].clone();
                 let (m, d, id) = (data["m"].as_str().unwrap_or("").to_string(), data["data"].clone(), data["reqId"].as_str().unwrap_or("").to_string());
                 self.log.push((m.clone(), d.clone()));
+                if m == "ping" {
+                    self.last_ping = Some(id.clone());
+                }
                 if self.silent {
                     continue;
                 }
                 match m.as_str() {
+                    "ping" => self.net(NetEvent::Data { client: APP.into(), data: json!({ "t": "resp", "reqId": id, "result": 1 }) }),
                     "devices.get" => {
                         let dev = self.device();
                         self.net(NetEvent::Data { client: APP.into(), data: json!({ "t": "resp", "reqId": id, "result": { "devices": [dev] } }) });
@@ -1003,4 +1020,323 @@ fn stopping_does_not_send_a_second_level_step() {
     s.run(2000);
     assert_eq!(s.levels, [0, 0]);
     assert!(s.ops(3, 0).is_empty() && s.ops(3, 1).is_empty(), "the set-to-zero is enough; no extra steps");
+}
+
+
+// ---------- the app's buttons ----------
+
+fn press(s: &mut Sim, n: u64) {
+    s.event(json!({ "t": "ev", "ev": "custom.action", "action": n }));
+}
+
+fn last_press(s: &Sim) -> Value {
+    s.state()["phone"]["press"].clone()
+}
+
+#[test]
+fn a_button_with_nothing_assigned_says_so_and_does_nothing() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    assert_eq!(s.state()["phone"]["press"], json!(null), "nothing pressed yet");
+    press(&mut s, 3);
+    let p = last_press(&s);
+    assert_eq!((p["seq"].as_u64(), p["button"].as_u64(), p["ok"].as_bool()), (Some(1), Some(3), Some(false)));
+    assert!(p["text"].as_str().unwrap().contains("nothing assigned"));
+    press(&mut s, 3);
+    assert_eq!(last_press(&s)["seq"], 2, "every press is a new event for the page");
+    press(&mut s, 12);
+    assert_eq!(last_press(&s)["seq"], 2, "there is no button 12");
+}
+
+#[test]
+fn the_stop_button_stops_everything_even_without_a_box() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.add("A", "TIDE", 30, 0);
+    s.ui("setButton", json!({ "n": 0, "action": { "do": "stop" } }));
+    s.ui("intensity", json!({ "ch": "A", "target": 20 }));
+    s.ui("play", json!({ "ch": "A" }));
+    s.run(1000);
+    press(&mut s, 0);
+    let st = s.state();
+    assert_eq!(st["channels"]["A"]["base"], 0);
+    assert_eq!(st["playlists"]["A"]["status"], "stopped");
+    assert_eq!(last_press(&s)["ok"], true);
+    // with the app gone there is no box, and Stop still goes through
+    s.net(NetEvent::Detached(APP.into()));
+    press(&mut s, 0);
+    assert_eq!(last_press(&s)["ok"], true);
+}
+
+#[test]
+fn a_level_button_changes_the_base_by_a_small_step_within_the_max() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.ui("setButton", json!({ "n": 1, "action": { "do": "level", "ch": "A", "delta": 50 } }));
+    assert_eq!(s.state()["buttons"][1], json!({ "do": "level", "ch": "A", "delta": 5 }), "a step is never more than 5");
+    s.ui("setButton", json!({ "n": 2, "action": { "do": "level", "ch": "AB", "delta": -3 } }));
+    press(&mut s, 1);
+    press(&mut s, 1);
+    let st = s.state();
+    assert_eq!((st["channels"]["A"]["base"].as_u64(), st["channels"]["B"]["base"].as_u64()), (Some(20), Some(10)));
+    press(&mut s, 2);
+    let st = s.state();
+    assert_eq!((st["channels"]["A"]["base"].as_u64(), st["channels"]["B"]["base"].as_u64()), (Some(17), Some(7)));
+    // the server's max still applies
+    s.ui("setCeiling", json!({ "value": 18 }));
+    press(&mut s, 1);
+    press(&mut s, 1);
+    assert_eq!(s.state()["channels"]["A"]["base"], 18);
+}
+
+#[test]
+fn a_level_button_leaves_a_channel_alone_while_an_override_holds_it() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.ui("setButton", json!({ "n": 1, "action": { "do": "level", "ch": "AB", "delta": 4 } }));
+    s.ui("override", json!({ "ch": "A", "delta": 5, "dur": 30, "wf": "SHADE" }));
+    s.run(500);
+    press(&mut s, 1);
+    let st = s.state();
+    assert_eq!((st["channels"]["A"]["base"].as_u64(), st["channels"]["B"]["base"].as_u64()), (Some(10), Some(14)));
+    assert_eq!(last_press(&s)["ok"], true, "channel B did change");
+}
+
+#[test]
+fn actions_that_need_the_box_say_so_when_there_is_none() {
+    let mut s = Sim::new();
+    s.net(NetEvent::Hello("ctrl0001".into()));
+    s.net(NetEvent::Attached(APP.into()));
+    s.silent = true;
+    s.ui("setButton", json!({ "n": 4, "action": { "do": "level", "ch": "A", "delta": 2 } }));
+    press(&mut s, 4);
+    let p = last_press(&s);
+    assert_eq!(p["ok"], false);
+    assert!(p["text"].as_str().unwrap().contains("no box"));
+    assert_eq!(s.state()["channels"]["A"]["base"], 0);
+}
+
+#[test]
+fn transport_buttons_do_what_the_page_does() {
+    let mut s = Sim::new();
+    s.attach(0, 0);
+    s.add("A", "TIDE", 30, 0);
+    s.add("A", "PULSE", 30, 0);
+    s.ui("setButton", json!({ "n": 5, "action": { "do": "toggle", "ch": "A" } }));
+    s.ui("setButton", json!({ "n": 6, "action": { "do": "next", "ch": "A" } }));
+    s.ui("setButton", json!({ "n": 7, "action": { "do": "prev", "ch": "A" } }));
+    press(&mut s, 5);
+    assert_eq!(s.pl("A")["status"], "playing");
+    s.run(1000);
+    press(&mut s, 6);
+    assert_eq!(s.pl("A")["index"], 1);
+    press(&mut s, 7);
+    s.run(100);
+    assert_eq!(s.pl("A")["index"], 0);
+    press(&mut s, 5);
+    assert_eq!(s.pl("A")["status"], "paused");
+    press(&mut s, 5);
+    assert_eq!(s.pl("A")["status"], "playing", "the same button resumes");
+}
+
+#[test]
+fn an_override_button_runs_the_saved_preset_and_says_so_when_it_is_gone() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.ui("saveOverride", json!({ "name": "Quick surge", "ch": "A", "delta": 6, "dur": 5, "wf": "SHADE" }));
+    s.ui("setButton", json!({ "n": 8, "action": { "do": "override", "preset": "quick SURGE" } }));
+    press(&mut s, 8);
+    assert!(!s.state()["overrides"]["A"].is_null());
+    assert_eq!(last_press(&s)["ok"], true);
+    s.ui("cancelOverride", json!({}));
+    s.ui("deleteSaved", json!({ "kind": "overrides", "name": "Quick surge" }));
+    press(&mut s, 8);
+    assert!(s.state()["overrides"]["A"].is_null());
+    assert_eq!(last_press(&s)["ok"], false);
+}
+
+#[test]
+fn the_session_buttons_start_pause_and_stop_it() {
+    let mut s = Sim::new();
+    s.attach(0, 0);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("setButton", json!({ "n": 1, "action": { "do": "sessionToggle" } }));
+    s.ui("setButton", json!({ "n": 2, "action": { "do": "sessionStop" } }));
+    press(&mut s, 1);
+    assert_eq!(s.state()["session"]["status"], "running");
+    press(&mut s, 1);
+    assert_eq!(s.state()["session"]["status"], "paused");
+    press(&mut s, 2);
+    assert_eq!(s.state()["session"]["status"], "stopped");
+}
+
+#[test]
+fn the_buttons_are_saved_in_config_json_and_clearing_one_clears_it() {
+    let mut s = Sim::new();
+    s.ui("setButton", json!({ "n": 9, "action": { "do": "level", "ch": "B", "delta": -2 } }));
+    s.ui("setButton", json!({ "n": 0, "action": { "do": "stop" } }));
+    let saved = s.dir.load_config();
+    assert_eq!(saved.buttons.len(), 10);
+    assert_eq!(saved.buttons[0], Some(ButtonAction::Stop));
+    assert_eq!(saved.buttons[9], Some(ButtonAction::Level { ch: ChSel::B, delta: -2 }));
+    s.ui("setButton", json!({ "n": 0, "action": null }));
+    s.ui("setButton", json!({ "n": 10, "action": { "do": "stop" } }));
+    let saved = s.dir.load_config();
+    assert_eq!(saved.buttons[0], None);
+    assert_eq!(saved.buttons.len(), 10, "there is no tenth button after the ninth");
+}
+
+// ---------- pinging the app ----------
+
+#[test]
+fn the_app_is_pinged_and_the_round_trip_is_shown() {
+    let mut s = Sim::new();
+    s.silent = true;
+    s.attach(0, 0);
+    assert_eq!(s.state()["app"]["ping"]["ms"], json!(null), "no reply yet");
+    s.run(3000);
+    assert!(s.log.iter().any(|(m, _)| m == "ping"), "a ping goes out");
+    s.now += Duration::from_millis(40);
+    let id = s.last_ping.clone().unwrap();
+    s.net(NetEvent::Data { client: APP.into(), data: json!({ "t": "resp", "reqId": id, "result": 5 }) });
+    s.pump();
+    let ping = s.state()["app"]["ping"].clone();
+    assert_eq!((ping["ms"].as_u64(), ping["avg"].as_u64(), ping["max"].as_u64()), (Some(40), Some(40), Some(40)));
+    assert_eq!(ping["silent"], json!(null));
+}
+
+#[test]
+fn an_app_that_stops_answering_is_shown_as_not_responding_until_it_does() {
+    let mut s = Sim::new();
+    s.attach(0, 0);
+    s.run(1000);
+    assert_eq!(s.state()["app"]["ping"]["silent"], json!(null));
+    s.silent = true;
+    s.run(9000);
+    let silent = s.state()["app"]["ping"]["silent"].as_u64().expect("shown as silent");
+    assert!(silent >= 6, "silent for {silent} s");
+    // it comes back
+    let id = s.last_ping.clone().unwrap();
+    s.net(NetEvent::Data { client: APP.into(), data: json!({ "t": "resp", "reqId": id, "result": 5 }) });
+    s.pump();
+    assert_eq!(s.state()["app"]["ping"]["silent"], json!(null));
+}
+
+#[test]
+fn pings_stop_and_the_record_is_cleared_when_the_app_goes() {
+    let mut s = Sim::new();
+    s.attach(0, 0);
+    s.run(4000);
+    assert!(!s.state()["app"]["ping"]["ms"].is_null());
+    s.net(NetEvent::Detached(APP.into()));
+    s.pump();
+    let n = s.log.iter().filter(|(m, _)| m == "ping").count();
+    s.run(10000);
+    assert_eq!(s.log.iter().filter(|(m, _)| m == "ping").count(), n, "nobody to ping");
+    assert_eq!(s.state()["app"]["ping"]["ms"], json!(null));
+    assert_eq!(s.state()["app"]["ping"]["silent"], json!(null));
+}
+
+#[test]
+fn pings_do_not_disturb_playback() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("play", json!({ "ch": "A" }));
+    s.run(20000);
+    assert_eq!(s.state()["playlists"]["A"]["status"], "playing");
+    assert!(s.log.iter().filter(|(m, _)| m == "ping").count() >= 5);
+}
+
+
+// ---------- the limits the app reports ----------
+
+#[test]
+fn a_channel_is_never_asked_for_more_than_the_app_allows_it() {
+    let mut s = Sim::new();
+    s.caps = [Some(100), None];
+    s.attach(10, 10);
+    s.ui("intensity", json!({ "ch": "A", "target": 150 }));
+    s.ui("intensity", json!({ "ch": "B", "target": 150 }));
+    s.run(3000);
+    let st = s.state();
+    assert_eq!((st["channels"]["A"]["base"].as_u64(), st["channels"]["B"]["base"].as_u64()), (Some(100), Some(150)));
+    assert_eq!((st["channels"]["A"]["cap"].as_u64(), st["channels"]["B"]["cap"].as_u64()), (Some(100), Some(200)));
+    assert_eq!(s.levels, [100, 150], "the box was taken to the cap and no further");
+    s.ui("bump", json!({ "ch": "A", "delta": 5 }));
+    assert_eq!(s.state()["channels"]["A"]["base"], 100);
+}
+
+#[test]
+fn the_server_max_still_applies_when_it_is_lower_than_the_apps() {
+    let mut s = Sim::new();
+    s.caps = [Some(100), Some(100)];
+    s.attach(10, 10);
+    s.ui("setCeiling", json!({ "value": 60 }));
+    s.ui("intensity", json!({ "ch": "A", "target": 90 }));
+    assert_eq!(s.state()["channels"]["A"]["base"], 60);
+    assert_eq!(s.state()["channels"]["A"]["cap"], 60);
+}
+
+#[test]
+fn items_and_overrides_are_kept_within_the_apps_cap() {
+    let mut s = Sim::new();
+    s.caps = [Some(100), None];
+    s.attach(90, 90);
+    s.add("A", "TIDE", 30, 20);
+    s.ui("play", json!({ "ch": "A" }));
+    s.run(3000);
+    assert_eq!(s.levels[0], 100, "90 plus 20 stops at the cap");
+    s.ui("setButton", json!({ "n": 0, "action": null }));
+    s.ui("override", json!({ "ch": "A", "delta": 30, "dur": 5, "wf": "SHADE" }));
+    s.run(1000);
+    assert!(s.levels[0] <= 100, "an override cannot go over the cap, it is at {}", s.levels[0]);
+}
+
+#[test]
+fn a_cap_that_comes_down_takes_the_base_with_it() {
+    let mut s = Sim::new();
+    s.caps = [Some(200), None];
+    s.attach(80, 10);
+    s.run(500);
+    assert_eq!(s.state()["channels"]["A"]["base"], 80);
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "slotState": { "channelA": { "intensityMax": 50 } } }] }));
+    s.run(1000);
+    assert_eq!(s.state()["channels"]["A"]["base"], 50);
+    assert_eq!(s.state()["channels"]["A"]["cap"], 50);
+}
+
+#[test]
+fn a_cap_of_zero_or_none_is_taken_as_not_reported() {
+    let mut s = Sim::new();
+    s.caps = [Some(0), None];
+    s.attach(10, 10);
+    s.ui("intensity", json!({ "ch": "A", "target": 120 }));
+    let st = s.state();
+    assert_eq!(st["channels"]["A"]["base"], 120);
+    assert_eq!(st["channels"]["A"]["cap"], 200);
+    assert_eq!(st["channels"]["B"]["limit"]["cap"], json!(null), "nothing reported for B");
+}
+
+#[test]
+fn the_state_carries_what_the_app_says_about_each_channel() {
+    let mut s = Sim::new();
+    s.caps = [Some(100), None];
+    s.attach(10, 10);
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "slotState": { "channelA": { "isMuted": true, "warmUpScale": 0.5, "comfortLimit": { "overheat": true, "overheatPercent": 60 } } } }] }));
+    let l = s.state()["channels"]["A"]["limit"].clone();
+    assert_eq!((l["cap"].as_u64(), l["absolute"].as_u64(), l["comfort"].as_u64()), (Some(100), Some(100), Some(50)));
+    assert_eq!((l["muted"].as_bool(), l["overheat"].as_bool(), l["overheatPercent"].as_u64()), (Some(true), Some(true), Some(60)));
+    assert_eq!(l["warmUp"], 0.5);
+    assert_eq!(s.state()["channels"]["B"]["limit"], json!(null));
+}
+
+#[test]
+fn a_battery_of_zero_is_not_a_reading() {
+    let mut s = Sim::new();
+    s.battery = 0;
+    s.attach(0, 0);
+    assert_eq!(s.state()["device"]["battery"], json!(null));
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "props": { "power": 64 } }] }));
+    assert_eq!(s.state()["device"]["battery"], 64);
 }

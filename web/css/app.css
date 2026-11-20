@@ -207,6 +207,14 @@ body:not([data-link="waiting"]) .waiting { display: none; }
 /* ---------- device ---------- */
 .device-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .device-head .fine { margin-top: 2px; }
+.app-ping { margin: 10px 0 0; font-size: 13px; }
+.btn-map { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.btn-map li { display: grid; grid-template-columns: 2.2em minmax(0, 1fr); gap: 4px 8px; align-items: center; padding: 6px 8px; border-radius: 10px; transition: background-color 0.4s; }
+.btn-map li.hit { background: color-mix(in srgb, var(--ok) 22%, transparent); transition: none; }
+.btn-map .bm-n { font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.btn-map .bm-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn-map .form-select { width: auto; max-width: 100%; }
+.btn-map .bm-do { flex: 1 1 100%; }
 .battery { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 14px; color: var(--ink-2); }
 .battery-bar { flex: 1; height: 8px; border-radius: 99px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .battery-bar i { display: block; height: 100%; background: var(--ink); border-radius: 99px; }
@@ -223,6 +231,8 @@ body:not([data-link="waiting"]) .waiting { display: none; }
 .circuit[data-state="normal"] { --dot: var(--ok); color: var(--ink); }
 .circuit[data-state="open"] { --dot: var(--caution); color: var(--ink); }
 .circuit[data-state="fault"], .circuit[data-state="blocked"] { --dot: var(--stop); color: var(--ink); font-weight: 600; }
+.chan-limit { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
+.battery-none { margin: 14px 0 0; }
 .chan-set { margin-left: auto; min-width: 0; text-align: right; font-size: 13px; color: var(--ink-2); }
 .chan-body { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 4px; }
 .chan-num { font-size: 76px; line-height: 1; text-align: left; color: var(--chan); }

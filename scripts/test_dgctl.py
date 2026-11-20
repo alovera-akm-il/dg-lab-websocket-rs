@@ -34,9 +34,11 @@ def playlist(items=None):
 
 def make_state(link="ready"):
     return {
-        "link": link, "device": {"name": "Coyote 3.0", "slotId": "slot-0", "battery": 80}, "app": {"clientId": "x"},
+        "link": link, "device": {"name": "Coyote 3.0", "slotId": "slot-0", "battery": 80},
+        "app": {"clientId": "x", "ping": {"ms": 24, "avg": 28, "max": 61, "silent": None}},
+        "buttons": [None] * 10, "phone": {"press": None},
         "limits": {"ceiling": 200, "hardware": 200}, "prefs": {"theme": "system", "libDur": 30, "ovForm": {}},
-        "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None} for c in "AB"},
+        "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 200, "limit": None} for c in "AB"},
         "saved": {"playlists": [], "sessions": [], "overrides": []},
         "session": {"name": None, "dirty": False, "length": 1800, "status": "stopped", "elapsed": 0},
         "playlists": {"A": playlist(), "B": playlist()},
@@ -153,9 +155,9 @@ class FakeConsole:
         s = self.state
         if cmd == "bump":
             ch = s["channels"][arg["ch"]]
-            ch["base"] = max(0, min(s["limits"]["ceiling"], ch["base"] + arg["delta"]))
+            ch["base"] = max(0, min(ch["cap"], ch["base"] + arg["delta"]))
         elif cmd == "intensity":
-            s["channels"][arg["ch"]]["base"] = max(0, min(s["limits"]["ceiling"], arg["target"]))
+            s["channels"][arg["ch"]]["base"] = max(0, min(s["channels"][arg["ch"]]["cap"], arg["target"]))
         elif cmd == "stopAll":
             for c in "AB":
                 s["channels"][c]["base"] = 0
@@ -167,6 +169,8 @@ class FakeConsole:
         elif cmd == "play":
             for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
                 s["playlists"][c]["status"] = "playing"
+        elif cmd == "setButton":
+            s["buttons"][arg["n"]] = arg["action"]
         elif cmd == "setCeiling":
             s["limits"]["ceiling"] = arg["value"]
         elif cmd == "override":
@@ -288,9 +292,10 @@ class Commands(unittest.TestCase):
 
     def test_level_over_max_is_clamped_and_said(self):
         self.c.state["limits"]["ceiling"] = 50
+        self.c.state["channels"]["A"]["cap"] = 50    # the server's cap for a channel is the max or the app's limit, whichever is lower
         code, out, _ = run(["level", "A", "70", "--yes"], self.c)
         self.assertEqual(code, 0)
-        self.assertIn("the max is 50", out)
+        self.assertIn("limited to 50", out)
 
     def test_minus_is_a_relative_change(self):
         self.c.state["channels"]["A"]["base"] = 20
@@ -385,6 +390,60 @@ class Commands(unittest.TestCase):
         code, out, _ = run(["status"], self.c)
         self.assertNotIn("circuit", out)
 
+    def test_status_shows_what_the_app_says_about_each_channels_limits(self):
+        self.c.state["channels"]["A"]["limit"] = {"cap": 100, "absolute": 100, "comfort": 80, "muted": False, "overheat": False}
+        self.c.state["channels"]["B"]["limit"] = {"cap": 200, "absolute": 200, "comfort": 100, "muted": True, "overheat": True, "overheatPercent": 60}
+        out = run(["status"], self.c)[1]
+        self.assertIn("app limit 100 (comfort 80)", out)
+        self.assertNotIn("app limit 200", out, "no limit to mention when it is the same as the max")
+        self.assertIn("muted, overheated (held at 60%)", out)
+
+    def test_battery_not_reported(self):
+        self.c.state["device"]["battery"] = None
+        self.assertIn("battery not reported", run(["status"], self.c)[1])
+
+    def test_level_stops_at_the_apps_limit_for_that_channel(self):
+        self.c.state["channels"]["A"]["cap"] = 100
+        code, out, _ = run(["level", "A", "150", "--yes"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("channel A is limited to 100", out)
+        self.assertEqual(self.c.state["channels"]["A"]["base"], 100)
+        self.assertEqual(run(["level", "B", "150", "--yes"], self.c)[0], 0)
+        self.assertEqual(self.c.state["channels"]["B"]["base"], 150)
+
+    def test_status_shows_how_the_app_answers(self):
+        self.assertIn("App       answers in 24 ms (average 28, slowest 61)", run(["status"], self.c)[1])
+        self.c.state["app"]["ping"] = {"ms": None, "avg": None, "max": None, "silent": 9}
+        self.assertIn("App       not responding for 9 s", run(["status"], self.c)[1])
+
+    def test_phone_buttons_can_be_set_listed_and_cleared(self):
+        self.assertEqual(run(["button", "1", "level", "A", "+2"], self.c)[0], 0)
+        self.assertEqual(self.sent()[0], {"cmd": "setButton", "arg": {"n": 1, "action": {"do": "level", "ch": "A", "delta": 2}}})
+        self.assertEqual(run(["button", "0", "stop"], self.c)[0], 0)
+        self.assertEqual(run(["button", "2", "toggle"], self.c)[0], 0)
+        self.assertEqual(self.c.state["buttons"][2], {"do": "toggle", "ch": "AB"}, "no channel means both")
+        self.assertEqual(run(["button", "3", "next", "b"], self.c)[0], 0)
+        code, out, _ = run(["buttons"], self.c)
+        self.assertIn("0  stop everything", out)
+        self.assertIn("1  channel A +2", out)
+        self.assertIn("2  pause or resume both channels", out)
+        self.assertEqual(run(["button", "1", "none"], self.c)[0], 0)
+        self.assertIsNone(self.c.state["buttons"][1])
+
+    def test_phone_button_checks_happen_before_anything_is_sent(self):
+        for argv in (["button", "10", "stop"], ["button", "1", "level", "A", "+6"], ["button", "1", "level", "A", "0"], ["button", "1", "level", "A"],
+                     ["button", "1", "explode"], ["button", "1", "stop", "now"], ["button", "1", "next", "C"]):
+            self.assertEqual(run(argv, self.c)[0], dgctl.EXIT_USAGE, argv)
+        self.assertEqual(self.sent(), [])
+
+    def test_override_button_needs_a_saved_preset(self):
+        code, _, err = run(["button", "4", "override", "Pulse"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("no override preset", err)
+        self.c.state["saved"]["overrides"] = [{"name": "Pulse", "ch": "A", "delta": 8, "dur": 5, "wf": "SHADE", "every": 0, "times": 0}]
+        self.assertEqual(run(["button", "4", "override", "pulse"], self.c)[0], 0)
+        self.assertEqual(self.c.state["buttons"][4], {"do": "override", "preset": "Pulse"}, "the saved spelling is used")
+
     def test_status_json(self):
         code, out, _ = run(["status", "--json"], self.c)
         self.assertEqual(json.loads(out)["link"], "ready")
@@ -403,7 +462,7 @@ class Coverage(unittest.TestCase):
     PAGE_COMMANDS = {
         "play", "pause", "halt", "next", "prev", "jump", "mode", "add", "remove", "move", "update", "clear", "save", "load",
         "saveSession", "loadSession", "saveOverride", "deleteSaved", "sessionStart", "sessionPause", "sessionStop",
-        "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs",
+        "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs", "setButton",
     }
 
     def test_every_page_command_is_reachable(self):

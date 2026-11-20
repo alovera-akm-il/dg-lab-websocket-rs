@@ -2,6 +2,7 @@
 //!
 //! The design is in `docs/DESIGN.md` and the research behind it in `docs/RESEARCH.md`.
 
+pub mod buttons;
 pub mod config;
 pub mod controller;
 pub mod engine;

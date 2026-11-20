@@ -33,6 +33,9 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # A single command may not raise a level by more than this without --yes. Stop is always allowed.
 BIG_RAISE = 30
 
+# The most one tap on a phone button may change a level by (src/buttons.rs).
+MAX_BUTTON_STEP = 5
+
 # The server's limits on durations, in seconds (src/model.rs).
 MIN_ITEM, MAX_ITEM, MAX_OVERRIDE, MAX_SESSION = 5, 1800, 600, 8 * 3600
 
@@ -288,6 +291,23 @@ def circuit_text(channel):
     return None if code is None else CIRCUIT.get(code, "status %s" % code)
 
 
+def limit_text(channel, ceiling):
+    """What the app says about a channel's own limits: a cap below the max intensity, muted, overheated."""
+    lim = channel.get("limit")
+    if not lim:
+        return ""
+    out = ""
+    if lim.get("cap") is not None and lim["cap"] < ceiling:
+        out += ", app limit %d" % lim["cap"]
+        if lim.get("comfort") is not None:
+            out += " (comfort %d)" % lim["comfort"]
+    if lim.get("muted"):
+        out += ", muted"
+    if lim.get("overheat"):
+        out += ", overheated (held at %s%%)" % lim.get("overheatPercent")
+    return out
+
+
 def fmt_progress(session):
     if not session["length"]:
         return "%s so far, no length limit" % fmt_time(session["elapsed"])
@@ -381,6 +401,10 @@ class Console:
     def max_level(self):
         return self.state["limits"]["ceiling"]
 
+    def cap(self, ch):
+        """The most channel `ch` can be at: the max intensity, or the app's own limit if that is lower."""
+        return self.state["channels"][ch].get("cap", self.max_level)
+
     def base(self, ch):
         return self.state["channels"][ch]["base"]
 
@@ -434,15 +458,22 @@ def status_lines(con):
     link = {"waiting": "waiting for the app", "attached": "app connected, no box yet", "ready": "ready"}[s["link"]]
     dev = s["device"]
     box = "%s, %s" % (dev["name"], link) if s["link"] == "ready" else link
-    if s["link"] == "ready" and dev.get("battery") is not None:
-        box += ", battery %s%%" % dev["battery"]
+    if s["link"] == "ready":
+        box += ", battery %s%%" % dev["battery"] if dev.get("battery") is not None else ", battery not reported"
     lines.append("Box       %s" % box)
+    ping = (s.get("app") or {}).get("ping") or {}
+    if ping.get("silent") is not None:
+        lines.append("App       not responding for %d s" % ping["silent"])
+    elif ping.get("ms") is not None:
+        lines.append("App       answers in %d ms (average %d, slowest %d)" % (ping["ms"], ping["avg"], ping["max"]))
     lines.append("Max       %d (the highest level the server will ask for; the box allows %d)" % (s["limits"]["ceiling"], s["limits"]["hardware"]))
     for ch in ("A", "B"):
         c, p, o = s["channels"][ch], s["playlists"][ch], s["overrides"][ch]
         out = "base %d, output %d" % (c["base"], c["level"])
         if s["link"] == "ready" and circuit_text(c):
             out += ", circuit " + circuit_text(c)
+        if s["link"] == "ready":
+            out += limit_text(c, s["limits"]["ceiling"])
         items = p["items"]
         now = ""
         if items and p["status"] != "stopped":
@@ -555,15 +586,15 @@ def cmd_level(con, args):
     for ch in parse_channels(args.channel):
         before = con.base(ch)
         if relative:
-            target = clamp(before + amount, 0, con.max_level)
+            target = clamp(before + amount, 0, con.cap(ch))
             guard_raise(args, "Channel %s %+d" % (ch, amount), target - before)
             r.done(con, "bump", {"ch": ch, "delta": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d." % (ch, target, before))
         else:
             if amount < 0:
                 raise Usage("a level cannot be negative (use +5 or -5 to change it by an amount)")
-            target = min(amount, con.max_level)
+            target = min(amount, con.cap(ch))
             guard_raise(args, "Channel %s to %d" % (ch, amount), target - before)
-            note = " (the max is %d, so that is as far as it goes)" % con.max_level if amount > con.max_level else ""
+            note = " (channel %s is limited to %d, so that is as far as it goes)" % (ch, con.cap(ch)) if amount > con.cap(ch) else ""
             r.done(con, "intensity", {"ch": ch, "target": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d.%s" % (ch, target, before, note))
     return EXIT_OK if r.ok else EXIT_FAILED
 
@@ -873,6 +904,80 @@ def cmd_preset(con, args):
 
 # ---- settings, raw, manual ----
 
+def describe_button(a):
+    """A phone button's action in words, as the server words it."""
+    if not a:
+        return "nothing"
+    who = {"A": "channel A", "B": "channel B", "AB": "both channels"}.get(a.get("ch"), "")
+    return {
+        "stop": "stop everything",
+        "toggle": "pause or resume " + who,
+        "next": "next item on " + who,
+        "prev": "previous item on " + who,
+        "level": "%s %+d" % (who, a.get("delta", 0)),
+        "override": 'override preset "%s"' % a.get("preset", ""),
+        "cancelOverride": "cancel overrides on " + who,
+        "sessionToggle": "start or pause the session",
+        "sessionStop": "stop the session",
+    }.get(a.get("do"), str(a))
+
+
+def cmd_buttons(con, args):
+    print("The app's ten buttons (the app sends only the number; 0-4 are probably channel A's, 5-9 channel B's):")
+    for n, a in enumerate(con.state["buttons"]):
+        print("  %d  %s" % (n, describe_button(a)))
+    return EXIT_OK
+
+
+# How the `button` command names its actions, and whether each takes a channel.
+BUTTON_ACTIONS = {"stop": "stop", "toggle": "toggle", "next": "next", "prev": "prev", "level": "level", "override": "override",
+                  "cancel-override": "cancelOverride", "session-toggle": "sessionToggle", "session-stop": "sessionStop"}
+BUTTON_WITH_CHANNEL = ("toggle", "next", "prev", "cancelOverride")
+
+
+def button_action(con, words):
+    """The action for `button <n> <words...>`, or None for `none`."""
+    if not words or words[0] == "none":
+        return None
+    name = BUTTON_ACTIONS.get(words[0].lower())
+    if name is None:
+        raise Usage("unknown button action %r. Use one of: none, %s" % (words[0], ", ".join(BUTTON_ACTIONS)))
+    rest = words[1:]
+    if name in ("stop", "sessionToggle", "sessionStop"):
+        if rest:
+            raise Usage("%s takes nothing more" % words[0])
+        return {"do": name}
+    if name in BUTTON_WITH_CHANNEL:
+        if len(rest) > 1:
+            raise Usage("%s takes a channel (A, B or both)" % words[0])
+        return {"do": name, "ch": chsel(parse_channels(rest[0] if rest else "both"))}
+    if name == "level":
+        if len(rest) != 2:
+            raise Usage("level takes a channel and a step, for example `button 3 level A +2`")
+        step = parse_level(rest[1])
+        if step == 0 or abs(step) > MAX_BUTTON_STEP:
+            raise Usage("a button step is 1 to %d, up or down" % MAX_BUTTON_STEP)
+        return {"do": "level", "ch": chsel(parse_channels(rest[0])), "delta": step}
+    # override
+    if not rest:
+        raise Usage("override takes the name of a saved preset (see `preset list`)")
+    names = [o["name"] for o in con.state["saved"]["overrides"]]
+    name_ = canon(names, " ".join(rest))
+    if name_ is None:
+        raise Refused('no override preset called "%s". Saved: %s' % (" ".join(rest), ", ".join(names) or "(none)"))
+    return {"do": "override", "preset": name_}
+
+
+def cmd_button(con, args):
+    if not 0 <= args.n <= 9:
+        raise Usage("the buttons are numbered 0 to 9")
+    action = button_action(con, args.action)
+    r = Result()
+    r.done(con, "setButton", {"n": args.n, "action": action}, lambda s: s["buttons"][args.n] == action,
+           "Button %d is now: %s." % (args.n, describe_button(action)))
+    return EXIT_OK if r.ok else EXIT_FAILED
+
+
 def cmd_max(con, args):
     if args.value is None:
         print("Max intensity %d (the box allows %d)." % (con.max_level, con.state["limits"]["hardware"]))
@@ -1045,6 +1150,11 @@ def build_parser():
     sp.add_argument("duration", nargs="?", default="5")
     ov_opts(sp)
 
+    add("buttons", cmd_buttons, "list what the app's ten buttons do")
+    sp = add("button", cmd_button, "set what one of the app's ten buttons does",
+             epilog="actions: none | stop | toggle [ch] | next [ch] | prev [ch] | level <ch> <+N|-N> | override <preset> | cancel-override [ch] | session-toggle | session-stop")
+    sp.add_argument("n", type=int, help="the button's number, 0 to 9")
+    sp.add_argument("action", nargs="*", help="what it does, for example: level A +2")
     sp = add("max", cmd_max, "show or set the max intensity")
     sp.add_argument("value", nargs="?", type=int)
     sp = add("theme", cmd_theme, "set the page's theme")

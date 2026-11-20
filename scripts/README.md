@@ -61,7 +61,7 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 - **`stop` is always allowed and needs nothing.** It sets both channels to 0, stops both playlists and the session, cancels overrides, and clears what the box has queued. It works even when no box is connected. Put it where you can type it fast.
 - **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
 - **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
-- **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`). The box has its own soft limit as well, set in the DG-LAB app.
+- **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
 - **Loading never starts anything.** `load` and `session load` leave things stopped. Nothing saved holds a level.
 - **Base levels follow the box.** When a box connects, its current level becomes the base, so a freshly connected box is never jerked to a stored value.
 
@@ -98,7 +98,7 @@ Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override
 
 | Command | What it does |
 | --- | --- |
-| `status` | The box, max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
+| `status` | The box, how quickly the app answers (or "not responding for N s"), max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
 | `watch` | Live one-line progress that refreshes until Ctrl-C. Piped, it prints a new line when something changes. |
 | `playlist [A\|B\|both]` | The items of a playlist with the level each one outputs. `>` marks the one playing. |
 | `waveforms` | The 24 built-in waveforms (id, name, how long one repeat is). |
@@ -183,6 +183,35 @@ dgctl.py override-cancel A
 | `preset run <name> [ch]` | Run a saved one, on its own channel or on `ch`. |
 | `delete preset <name>` | Delete one. |
 
+### Phone buttons
+
+The DG-LAB app has ten buttons on its socket screen. Tapping one tells the server its number, 0 to 9, and nothing else; what each one does is yours to choose. (The older protocol docs say 0 to 4 are channel A's five buttons and 5 to 9 channel B's. Tap one on the phone and the page says which number it was.) The choice is saved in `config.json`, and the page's **Settings, Phone buttons** shows the same list.
+
+```bash
+dgctl.py buttons                       # what each one does now
+dgctl.py button 0 stop                 # the stop button on the phone
+dgctl.py button 1 level A +2           # raise channel A's base level by 2
+dgctl.py button 2 level both -5
+dgctl.py button 3 toggle both          # pause, or resume if nothing is playing
+dgctl.py button 4 next A
+dgctl.py button 5 override Pulse       # run the saved override preset "Pulse"
+dgctl.py button 6 session-toggle
+dgctl.py button 1 none                 # clear it
+```
+
+| Command | What it does |
+| --- | --- |
+| `buttons` | List what the ten buttons do. |
+| `button <n> none` | Clear button *n*. |
+| `button <n> stop` | Stop everything. Works without a box. |
+| `button <n> toggle\|next\|prev [ch]` | Pause or resume, next item, previous item (default both channels). |
+| `button <n> level <ch> <±N>` | Change the base level by a step of 1 to 5. Never goes above the max intensity. |
+| `button <n> override <preset>` | Run a saved override preset. |
+| `button <n> cancel-override [ch]` | Cancel overrides. |
+| `button <n> session-toggle` / `session-stop` | Start or pause the session; stop it. |
+
+Everything except stop needs the box, and the phone's tap says so if there is none. Nothing is assigned until you choose.
+
 ### Preferences
 
 | Command | What it does |
@@ -217,6 +246,7 @@ Each action in the page and the command that does it:
 | Save, load and delete a session | `session save`, `session load`, `delete session` |
 | Override: send, cancel | `override`, `override-cancel` |
 | Override presets: save, delete, use | `preset save`, `delete preset`, `preset run` |
+| Phone buttons (Settings) | `buttons`, `button` |
 | Max intensity | `max` |
 | Theme, default item length | `theme`, `prefs` |
 | See the state | `status`, `watch`, `playlist`, `saved` |

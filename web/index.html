@@ -107,6 +107,8 @@
         <div class="battery-bar"><i id="batteryFill"></i></div>
         <span id="batteryTxt">82%</span>
       </div>
+      <p class="fine battery-none" id="batteryNone" hidden>Battery not reported by the app.</p>
+      <p class="app-ping" id="appPing" hidden><span class="circuit" id="appPingDot"><i aria-hidden="true"></i><span id="appPingTxt"></span></span></p>
     </section>
 
     <section class="rail-sec" id="output" aria-labelledby="outputTitle">
@@ -120,6 +122,7 @@
           <span class="circuit" data-circuit hidden><i aria-hidden="true"></i><span></span></span>
           <span class="chan-set" data-set></span>
         </div>
+        <p class="chan-limit" data-limit hidden></p>
         <div class="chan-body">
           <output class="chan-num num" data-level aria-label="Channel A level">0</output>
           <div class="chan-ctl">
@@ -141,6 +144,7 @@
           <span class="circuit" data-circuit hidden><i aria-hidden="true"></i><span></span></span>
           <span class="chan-set" data-set></span>
         </div>
+        <p class="chan-limit" data-limit hidden></p>
         <div class="chan-body">
           <output class="chan-num num" data-level aria-label="Channel B level">0</output>
           <div class="chan-ctl">
@@ -366,6 +370,11 @@
           </div>
           <p class="fine">Applies on every device that opens this page.</p>
         </section>
+        <section class="set-sec" aria-labelledby="setBtnTitle">
+          <h3 id="setBtnTitle">Phone buttons</h3>
+          <p class="fine">The app has ten buttons on its socket screen. Choose what each one does. The app sends only the button's number, so press one on the phone and this page tells you which it was. Level steps are at most 5 and never go above the max intensity. Stop works without a box; the rest need one.</p>
+          <ul class="btn-map" id="btnMap"></ul>
+        </section>
         <section class="set-sec" aria-labelledby="setStoreTitle">
           <h3 id="setStoreTitle">Where things are saved</h3>
           <p class="fine" id="setStoreDir"></p>
@@ -433,6 +442,13 @@
     <button type="button" class="btn btn-quiet" data-mock-link="waiting">Waiting</button>
     <button type="button" class="btn btn-quiet" data-mock-link="attached">App only</button>
     <button type="button" class="btn btn-quiet" data-mock-link="ready">Box ready</button>
+  </div>
+  <div class="btn-group btn-group-sm" role="group" aria-label="Tap a phone button">
+    <button type="button" class="btn btn-quiet" data-mock-press="0">0</button>
+    <button type="button" class="btn btn-quiet" data-mock-press="1">1</button>
+    <button type="button" class="btn btn-quiet" data-mock-press="2">2</button>
+    <button type="button" class="btn btn-quiet" data-mock-press="3">3</button>
+    <button type="button" class="btn btn-quiet" data-mock-press="4">4</button>
   </div>
   <div class="btn-group btn-group-sm" role="group" aria-label="Playback speed">
     <button type="button" class="btn btn-quiet" data-mock-speed="1">1&times;</button>
