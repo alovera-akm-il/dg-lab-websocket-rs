@@ -17,6 +17,7 @@ Read this once: the commands drive a device that delivers electric current to a 
 - [Safety](#safety)
 - [Writing times, levels and names](#writing-times-levels-and-names)
 - [Commands](#commands)
+- [Several boxes](#several-boxes)
 - [Everything the page can do](#everything-the-page-can-do)
 - [Using it in scripts](#using-it-in-scripts)
 - [Exit codes](#exit-codes)
@@ -37,6 +38,7 @@ dgctl.py mode A loop
 dgctl.py play A                       # start channel A
 dgctl.py override A +10 8             # for 8 seconds, add 10 to channel A's level
 dgctl.py stop                         # EMERGENCY STOP
+dgctl.py boxes                        # with more than one box: which are there (then use --box, see Several boxes)
 ```
 
 Add an alias or put the folder on your `PATH` if you like: `alias dgctl='python3 ~/dg-lab-websocket-rs/scripts/dgctl.py'`. The examples below assume `dgctl.py` is runnable (`chmod +x` is already done, so `./scripts/dgctl.py status` works too).
@@ -58,7 +60,7 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 
 ## Safety
 
-- **`stop` is always allowed and needs nothing.** It sets both channels to 0, stops both playlists and the session, cancels overrides, and clears what the box has queued. It works even when no box is connected. Put it where you can type it fast.
+- **`stop` is always allowed and needs nothing.** It sets every channel of every box to 0, stops every playlist and the session, cancels overrides, and clears what the boxes have queued (`stop --box <key>` does that for one box only). It works even when no box is connected. Put it where you can type it fast.
 - **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
 - **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
 - **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
@@ -226,6 +228,23 @@ Everything except stop needs the box, and the phone's tap says so if there is no
 | `raw '<json>'` | Send any command in the page's own format, for example `raw '{"cmd":"bump","arg":{"ch":"A","delta":2}}'`. Add `--json-out` to print the state afterwards. No safety checks are applied to it. |
 | `manual` | Print this manual. |
 
+## Several boxes
+
+When the app shows more than one box (a Coyote 3.0 and a 2.0, for example), each is a **box** with a key (`box-1`, `box-2`, in the order they first connected), a name you can change, and its own two channels, levels, playlists and overrides.
+
+```bash
+dgctl.py boxes                         # key, name, type, connected or not, the ID the app gave it, levels
+dgctl.py rename box-2 Left leg         # names are kept when the program restarts
+dgctl.py --box box-2 level A 20        # --box says which box a command is for (before or after the command name)
+dgctl.py level B 15 --box box-2
+dgctl.py --box box-2 add A tide 1:00
+dgctl.py --box all play                # every box, for the commands that name a box and a channel, such as play, pause, halt, mode, add, clear and override
+dgctl.py stop --box box-2              # stop that box only; the others carry on
+dgctl.py stop                          # stop every box
+```
+
+Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the session commands (`session start`, `pause`, `stop`) and `max` are about everything, not one box. Saved sessions and the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
+
 ## Everything the page can do
 
 Each action in the page and the command that does it:
@@ -233,6 +252,9 @@ Each action in the page and the command that does it:
 | On the page | Command |
 | --- | --- |
 | Stop | `stop` |
+| Stop one box (the Stop on a box's card) | `stop --box <key>` |
+| Which box the playlists, session tiles and override are showing | `--box <key>` |
+| Name a box (Settings) | `rename <key> <name>`; `boxes` lists them |
 | Channel level (slider, fields, +/-) | `level` |
 | Play, pause, stop (rewind), next, previous, click an item to jump | `play`, `pause`, `halt`, `next`, `prev`, `jump` |
 | Play once / loop / shuffle | `mode` |
@@ -312,4 +334,4 @@ The WebSocket client is about 100 lines of the standard library (RFC 6455: hands
 python3 scripts/test_dgctl.py
 ```
 
-They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here.
+They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent.

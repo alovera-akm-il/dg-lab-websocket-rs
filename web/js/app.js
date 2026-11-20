@@ -8,6 +8,9 @@
  *   state.prefs             UI preferences saved in config.json: theme, last-used library duration, override form
  *   state.config            where things are saved and the index of saved names and file slugs
  *   state.saved             saved playlists, sessions and override presets
+ *   state.boxes             every box (key, name, type, connected, channels, playlists, overrides, device). The page shows one
+ *                           at a time, the "viewed" box: state.channels, .playlists, .overrides and .device are that box's,
+ *                           so everything below that knows of one box works on it unchanged (see `adopt`). Commands name it.
  */
 (function ($, Wave, Backend) {
   'use strict';
@@ -24,9 +27,12 @@
   var DUR_PRESETS = [15, 30, 60, 120, 300];
   var saveCtx = null;          // what the save dialog is saving: { kind: 'playlists' | 'sessions' | 'overrides', ch }
   var confirmGo = null;
+  var viewKey = null;          // the box the page is showing; kept in localStorage so a reload shows the same one
+  try { viewKey = localStorage.getItem('viewBox'); } catch (e) {}
+  var BOX_CMDS = 'play pause halt next prev jump mode add remove move update clear save load override cancelOverride intensity bump'.split(' ');
 
   // The override form lives in the browser, not on the server: nothing is sent until "Send override".
-  var ovf = { ch: 'AB', delta: 15, dur: 5, wf: 'SHADE', repeat: false, every: 30, times: 0 };
+  var ovf = { box: 'view', ch: 'AB', delta: 15, dur: 5, wf: 'SHADE', repeat: false, every: 30, times: 0 };
   var prefsApplied = false;    // the first state seeds the forms from saved preferences; after that the page owns them
   var prefsTimer = null;
   var setMax = null;           // the max intensity being edited in Settings, not saved until the button is pressed
@@ -65,6 +71,8 @@
   var lastOfflineToast = 0;
   function send(cmd, arg) {
     // the real backend returns false when there is no connection; the mock returns nothing
+    // a command about a playlist, a channel or an override is for the box being shown unless it says otherwise
+    if (state && viewKey && BOX_CMDS.indexOf(cmd) >= 0) arg = $.extend({ box: viewKey }, arg);
     var sent = Backend.send(cmd, arg) !== false;
     if (!sent && Date.now() - lastOfflineToast > 3000) {
       lastOfflineToast = Date.now();
@@ -86,6 +94,37 @@
     var step = dur < 60 || (dur === 60 && dir < 0) ? 5 : 15;
     return step * dir;
   }
+  // ---------- boxes ----------
+  function boxesOf(s) {
+    if (s.boxes && s.boxes.length) return s.boxes;
+    // a server (or the design preview) that knows of one box
+    return [{ key: 'box-1', name: 'Box 1', type: 'COYOTE_030', label: 'Coyote 3.0', connected: s.link === 'ready', ids: [], app: null, device: s.device, channels: s.channels, playlists: s.playlists, overrides: s.overrides }];
+  }
+  /** Points the single-box fields at the box being shown. `link` becomes that box's: ready only if it is connected. */
+  function adopt(s) {
+    s.serverLink = s.link;
+    s.boxes = boxesOf(s);
+    var b = s.boxes.filter(function (x) { return x.key === viewKey; })[0] || s.boxes[0];
+    viewKey = b.key;
+    s.channels = b.channels; s.playlists = b.playlists; s.overrides = b.overrides; s.device = b.device;
+    s.link = b.connected ? 'ready' : (s.serverLink === 'ready' ? 'attached' : s.serverLink);
+    s.multi = s.boxes.length > 1;
+  }
+  function viewBox() { return state.boxes.filter(function (b) { return b.key === viewKey; })[0] || state.boxes[0]; }
+  function boxByKey(k) { return state.boxes.filter(function (b) { return b.key === k; })[0]; }
+  function is2(b) { return b.type === 'COYOTE_020'; }
+  function laneName(ch) { return (state.multi ? viewBox().name + ' channel ' : 'Channel ') + ch; }
+  function setView(key) {
+    if (!state || key === viewKey || !boxByKey(key)) return;
+    viewKey = key;
+    try { localStorage.setItem('viewBox', key); } catch (e) {}
+    adopt(state);
+    var now = performance.now();
+    CHS.forEach(function (ch) { anchor[ch] = { pos: pl(ch).pos, at: now }; anchor.ov[ch] = now; });
+    sig = {};
+    renderState(now);
+  }
+
   function pl(ch) { return state.playlists[ch]; }
   function ceiling() { return state ? state.limits.ceiling : 60; }
   function base(ch) { return state.channels[ch].base; }
@@ -176,7 +215,7 @@
   /** Remembers the last-used library duration and override form in config.json, shortly after the last change. */
   function savePrefs() {
     clearTimeout(prefsTimer);
-    prefsTimer = setTimeout(function () { setPrefs({ libDur: lib.dur, ovForm: $.extend({}, ovf) }); }, 400);
+    prefsTimer = setTimeout(function () { var form = $.extend({}, ovf); delete form.box; setPrefs({ libDur: lib.dur, ovForm: form }); }, 400);
   }
 
   // ---------- playlist panels (one per channel, built once) ----------
@@ -215,13 +254,23 @@
 
   // ---------- link / pairing / device ----------
   function renderLink() {
-    var s = state, txt;
-    document.body.setAttribute('data-link', s.link);
-    if (s.link === 'ready') txt = s.device.name + ' connected';
-    else if (s.link === 'attached') txt = 'App connected, waiting for the box';
+    var s = state, txt, up = s.boxes.filter(function (b) { return b.connected; });
+    document.body.setAttribute('data-link', s.serverLink);
+    if (s.serverLink === 'ready') txt = up.length === 1 ? up[0].name + ' connected' : up.length + ' boxes connected';
+    else if (s.serverLink === 'attached') txt = 'App connected, waiting for the box';
     else txt = 'Waiting for the app';
+    if (s.serverLink === 'ready' && !s.multi) txt = s.device.name + ' connected';
     $('#linkStatus .txt').text(txt);
 
+    $('#output').prop('hidden', s.multi);
+    if (s.multi) {
+      $('#deviceTitle').text('DG-LAB app');
+      $('#deviceSub').text('App ' + s.app.clientId + ', ' + up.length + ' of ' + s.boxes.length + ' boxes connected');
+      $('#battery').prop('hidden', true);
+      $('#batteryNone').prop('hidden', true);
+      renderPing();
+      return;
+    }
     $('#deviceTitle').text(s.link === 'ready' ? s.device.name : 'No box yet');
     $('#deviceSub').text(s.link === 'ready'
       ? 'Connected through app ' + s.app.clientId
@@ -239,7 +288,7 @@
   /** How quickly the app answers, and whether it has stopped answering. */
   function renderPing() {
     var pg = state.app.ping, $p = $('#appPing');
-    var show = state.link !== 'waiting' && pg && (pg.silent != null || pg.ms != null);
+    var show = state.serverLink !== 'waiting' && pg && (pg.silent != null || pg.ms != null);
     $p.prop('hidden', !show);
     if (!show) return;
     var st = 'normal', txt, tip = '';
@@ -306,16 +355,16 @@
 
   /** What can be pressed right now: transport needs a box and items; levels are locked while an override owns the channel. */
   function syncControls() {
-    var notReady = state.link !== 'ready', allEmpty = true;
+    var notReady = state.link !== 'ready', allEmpty = true, anyReady = state.serverLink === 'ready';
+    state.boxes.forEach(function (b) { CHS.forEach(function (ch) { if (b.playlists[ch].items.length) allEmpty = false; }); });
     CHS.forEach(function (ch) {
       var empty = !pl(ch).items.length, overridden = !!state.overrides[ch];
-      if (!empty) allEmpty = false;
       $('#plist-' + ch + ' .pl-transport button').prop('disabled', notReady || empty);
       $('.chan[data-ch="' + ch + '"]').toggleClass('is-overridden', overridden)
         .find('input.level, [data-bump]').prop('disabled', notReady || overridden);
     });
-    $('#btnPlay,#btnHalt').prop('disabled', notReady || allEmpty);
-    $('#btnOvSend').prop('disabled', notReady);
+    $('#btnPlay,#btnHalt').prop('disabled', !anyReady || allEmpty);
+    $('#btnOvSend').prop('disabled', ovf.box === 'all' ? !anyReady : notReady);
   }
 
   function renderPairing() {
@@ -344,9 +393,10 @@
   }
 
   /** What the app says about a channel's own limits: a cap below the max intensity, muted, overheated. */
-  function renderLimit($c, c) {
+  function renderLimit($c, c, ready) {
     var l = c.limit, bits = [];
-    if (state.link === 'ready' && l) {
+    if (ready === undefined) ready = state.link === 'ready';
+    if (ready && l) {
       if (l.cap != null && l.cap < state.limits.ceiling) {
         bits.push('The app limits this channel to ' + l.cap + (l.comfort != null && l.absolute != null ? ' (comfort limit ' + l.comfort + ', absolute limit ' + l.absolute + ')' : '') + '.');
       }
@@ -373,6 +423,82 @@
       setFill($r);
     });
   }
+  // ---------- several boxes: a card for each, and which one is shown ----------
+  function laneHtml(b, ch) {
+    var c = b.channels[ch], nm = esc(b.name) + ' channel ' + ch;
+    return '<div class="lane" data-box="' + esc(b.key) + '" data-ch="' + ch + '">' +
+      '<span class="chan-badge" aria-hidden="true">' + ch + '</span>' +
+      '<output class="num" data-level aria-label="' + nm + ' level">0</output>' +
+      '<input type="range" class="level" min="0" max="' + c.cap + '" step="1" value="0" aria-label="' + nm + ' target level">' +
+      '<div class="lane-sub"><span class="circuit" data-circuit hidden><i aria-hidden="true"></i><span></span></span>' +
+      (is2(b) ? '<span class="fine">Circuit not reported by the 2.0</span>' : '') +
+      '<span class="fine" data-limit hidden></span><span class="fine" data-set></span></div></div>';
+  }
+  function renderBoxes() {
+    $('#boxes').prop('hidden', !state.multi);
+    if (!state.multi) { $('#boxes').empty(); return; }
+    $('#boxes').html(state.boxes.map(function (b) {
+      return '<section class="rail-sec box-sec" data-box="' + esc(b.key) + '" aria-label="' + esc(b.name) + '">' +
+        '<div class="box-head"><div class="grow"><h2><button type="button" data-view="' + esc(b.key) + '" title="Show ' + esc(b.name) + ' in the playlists and session tiles">' + esc(b.name) + '</button>' +
+        '<span class="tag' + (is2(b) ? ' t2' : '') + '">' + esc(b.label || b.type) + '</span></h2><p class="fine" data-sub></p></div>' +
+        '<button type="button" class="btn btn-stop btn-sm" data-act="stopbox" title="Stop ' + esc(b.name) + ' only"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button></div>' +
+        '<div class="box-meta" data-battery hidden><div class="battery"><div class="battery-bar"><i></i></div><span></span></div></div>' +
+        CHS.map(function (ch) { return laneHtml(b, ch); }).join('') + '</section>';
+    }).join(''));
+    paintBoxes();
+  }
+  function paintBoxes() {
+    if (!state.multi) return;
+    state.boxes.forEach(function (b) {
+      var $s = $('#boxes .box-sec[data-box="' + b.key + '"]'), bat = b.device && b.device.battery;
+      $s.toggleClass('is-shown', b.key === viewKey).toggleClass('is-down', !b.connected);
+      $s.find('[data-sub]').text(b.connected ? (b.key === viewKey ? 'Shown in the playlists and session tiles. ' : '') + 'App ' + (b.app || '') : 'Not connected. Nothing is sent to it.');
+      $s.find('[data-act="stopbox"]').prop('hidden', !b.connected);
+      $s.find('[data-battery]').prop('hidden', !b.connected || bat == null);
+      if (b.connected && bat != null) { $s.find('.battery-bar i').css('width', bat + '%'); $s.find('.battery span').text(bat + '%'); }
+      CHS.forEach(function (ch) {
+        var c = b.channels[ch], o = b.overrides[ch], p = b.playlists[ch], it = p.items[p.index], cap = '';
+        var $l = $s.find('.lane[data-ch="' + ch + '"]'), $r = $l.find('input.level');
+        if (o && o.phase === 'active') cap = 'Override ' + fmtDelta(o.delta) + ', output now ' + c.level;
+        else if (p.status === 'playing' && !p.held && it) cap = 'Output now ' + c.level + (it.level ? ', ' + fmtLevel(it.level) + ' from base' : '');
+        $l.toggleClass('is-down', !b.connected).toggleClass('is-overridden', !!o);
+        $l.find('[data-level]').text(c.base);
+        $l.find('[data-set]').text(cap);
+        renderCircuit($l, c.circuit, b.connected);
+        renderLimit($l, c, b.connected);
+        $r.attr('max', c.cap).prop('disabled', !b.connected || !!o);
+        if (!$r.is(':active') && document.activeElement !== $r[0]) $r.val(c.base);
+        setFill($r);
+      });
+    });
+  }
+  function renderBoxBar() {
+    $('#boxBar').prop('hidden', !state.multi);
+    if (!state.multi) return;
+    $('#boxSeg').html(state.boxes.map(function (b) {
+      return '<button type="button" data-view="' + esc(b.key) + '"' + (b.key === viewKey ? ' class="on"' : '') + '>' + esc(b.name) + (is2(b) ? ' (2.0)' : '') + (b.connected ? '' : ' (not connected)') + '</button>';
+    }).join(''));
+    $('#boxBarNote').text('The session tiles, scope, override and playlists below are for ' + viewBox().name + '. Stop and the session reach every box.');
+  }
+  /** One line for each box that is not the one shown: what each of its channels is doing. Click one to show it. */
+  function paintOther() {
+    var others = state.multi ? state.boxes.filter(function (b) { return b.key !== viewKey; }) : [];
+    var html = others.map(function (b) {
+      var bits = CHS.map(function (ch) {
+        var p = b.playlists[ch], o = b.overrides[ch], it = p.items[p.index], wf = it && wfById[it.wf], t;
+        if (!b.connected) t = 'not connected';
+        else if (o && o.phase === 'active') t = 'override ' + fmtDelta(o.delta);
+        else if (wf && p.status !== 'stopped') t = wf.name + (p.status === 'paused' ? ' (paused)' : '');
+        else t = p.items.length ? 'stopped' : 'nothing queued';
+        return ch + ': ' + esc(t);
+      });
+      return '<button type="button" class="other-row" data-view="' + esc(b.key) + '" title="Show ' + esc(b.name) + '"><b>' + esc(b.name) + '</b><span class="fine">' + bits.join(' &middot; ') + '</span></button>';
+    }).join('');
+    var $o = $('#otherBoxes');
+    $o.prop('hidden', !others.length);
+    if ($o.data('html') !== html) { $o.data('html', html).html(html); }
+  }
+
   function setFill($r) {
     var max = +$r.attr('max') || 1;
     $r.css('--fill', (100 * $r.val() / max) + '%');
@@ -382,6 +508,7 @@
   function renderList(ch) {
     var p = pl(ch), items = p.items, $panel = $('#plist-' + ch);
     var total = items.reduce(function (a, it) { return a + it.dur; }, 0);
+    $panel.find('.plist-id h2').text(laneName(ch) + ' playlist');
     var counts = items.length ? count(items.length) + ', ' + fmtLong(total) : 'No items';
     var tag = p.name ? '<span class="pl-loaded">' + esc(p.name) + '</span>' + (p.dirty ? ' (edited)' : '') + '. ' : (items.length ? 'Not saved. ' : '');
     $panel.find('.pl-summary').html(tag + counts);
@@ -413,7 +540,7 @@
             '<svg class="icon ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>' +
             '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>' +
           '</button>' +
-          '<div class="pl-name"><strong>' + esc(wf.name) + '</strong><span class="pl-meta">Level ' + eff + ', ' + wf.loop.toFixed(1) + ' s loop</span></div>' +
+          '<div class="pl-name"><strong>' + esc(wf.name) + '</strong><span class="pl-meta">Level ' + eff + ', ' + wf.loop.toFixed(1) + ' s loop' + (is2(viewBox()) ? ', converted for the 2.0' : '') + '</span></div>' +
           '<div class="pl-strip"><svg viewBox="0 0 240 32" preserveAspectRatio="none" aria-hidden="true"><path d="' + Wave.area(wf, it.dur, 240, 32, ampScale(eff)) + '"/></svg><i class="pl-prog"></i></div>' +
           '<div class="pl-steps">' +
           '<div class="dur lvl" role="group" aria-label="Level of ' + esc(wf.name) + ' relative to the base level" title="Level relative to the base level. Shift-click changes it by 5.">' +
@@ -553,6 +680,10 @@
     ovf.delta = clamp(ovf.delta, -cap, cap);
     if (ovf.every < ovf.dur + 1) ovf.every = ovf.dur + 1;
     $('#ovSeg button').each(function () { $(this).toggleClass('on', $(this).data('ch') === ovf.ch); });
+    $('#ovBoxField').prop('hidden', !state.multi);
+    if (state.multi) {
+      $('#ovBoxSeg').html('<button type="button" data-ovbox="view"' + (ovf.box !== 'all' ? ' class="on"' : '') + '>' + esc(viewBox().name) + '</button><button type="button" data-ovbox="all"' + (ovf.box === 'all' ? ' class="on"' : '') + '>All boxes</button>');
+    }
     $('.ov-strength').attr('data-ch', ovf.ch === 'AB' ? '' : ovf.ch);
     var $s = $('#ovStrength').attr({ min: -cap, max: cap }).val(ovf.delta);
     setSignedFill($s);
@@ -564,13 +695,13 @@
     $('#ovEvery span').text(fmt(ovf.every));
     $('#ovTimes span').text(ovf.times ? ovf.times : 'Until cancelled');
     var what = ovf.delta > 0 ? 'Adds ' + ovf.delta + ' to ' : ovf.delta < 0 ? 'Removes ' + Math.abs(ovf.delta) + ' from ' : 'Keeps the level the same on ';
-    var text = what + who(ovf.ch) + ' for ' + fmt(ovf.dur);
+    var text = what + who(ovf.ch) + (state.multi ? (ovf.box === 'all' ? ' on every box' : ' on ' + viewBox().name) : '') + ' for ' + fmt(ovf.dur);
     if (ovf.repeat) text += ', starting again every ' + fmt(ovf.every) + (ovf.times ? ', ' + ovf.times + ' runs in all' : ', until cancelled');
     $('#ovSummary').text(text + '. The level stays between 0 and the max intensity.');
   }
 
   function ovParams() {
-    return { ch: ovf.ch, delta: ovf.delta, dur: ovf.dur, wf: ovf.wf, every: ovf.repeat ? ovf.every : 0, times: ovf.repeat ? ovf.times : 0 };
+    return { box: state.multi && ovf.box === 'all' ? 'all' : undefined, ch: ovf.ch, delta: ovf.delta, dur: ovf.dur, wf: ovf.wf, every: ovf.repeat ? ovf.every : 0, times: ovf.repeat ? ovf.times : 0 };
   }
 
   /** One status line per channel that has an override running or scheduled. */
@@ -593,7 +724,8 @@
   function renderSession() {
     var s = state.session, a = pl('A').items.length, b = pl('B').items.length;
     var tag = s.name ? '<span class="pl-loaded">' + esc(s.name) + '</span>' + (s.dirty ? ' (edited)' : '') + '. ' : (a || b ? 'Not saved. ' : '');
-    $('#sessSummary').html(tag + 'A has ' + count(a) + ', B has ' + count(b) + '.');
+    $('#sessSummary').html(tag + (state.multi ? esc(viewBox().name) + ': ' : '') + 'A has ' + count(a) + ', B has ' + count(b) + '.');
+    $('#sessMenu').prop('hidden', state.multi);   // a saved session holds the first box's playlists only, for now
     $('#sessLen span').text(fmtSessLen(s.length));
     var label = s.status === 'running' ? 'Pause session' : s.status === 'paused' ? 'Resume session' : 'Start session';
     $('#btnPlay span').text(label);
@@ -610,10 +742,11 @@
     $('#sessClock').text(len ? fmtClock(e) + ' of ' + fmtClock(len) : fmtClock(e));
     $('#sessBar').css('width', (len ? 100 * Math.min(1, e / len) : 0) + '%');
     var note;
-    if (state.link !== 'ready') note = 'Pair the app and connect the box to start a session.';
+    if (state.serverLink !== 'ready') note = 'Pair the app and connect the box to start a session.';
     else if (s.status === 'finished') note = 'The session reached its length and playback stopped.';
     else if (hold) note = 'The session clock is paused while an override runs. ' + (len ? fmtClock(Math.max(0, len - e)) + ' left.' : '');
     else if (s.status === 'running' || s.status === 'paused') note = len ? fmtClock(Math.max(0, len - e)) + ' left.' : 'Runs until you stop it.';
+    else if (state.multi) note = (len ? 'Runs every playlist on every box for ' + fmtLong(len) + ', then stops.' : 'Runs every playlist on every box until you stop it.');
     else note = len ? 'Runs both playlists for ' + fmtLong(len) + ', then stops.' : 'Runs both playlists until you stop it.';
     $('#npNote').text(note);
   }
@@ -653,6 +786,8 @@
 
   function updateProgress() {
     CHS.forEach(paintNow);
+    paintOther();
+    paintBoxes();
     paintOvActive();
     paintSession();
   }
@@ -821,6 +956,16 @@
     $('#setMaxWarn').text(drops.join(' '));
     $('#btnSetMax').prop('disabled', setMax === cur);
   }
+  function renderBoxSettings() {
+    $('#setBoxes').prop('hidden', false);
+    $('#setBoxList').html(state.boxes.map(function (b) {
+      var id = b.ids && b.ids.length ? b.ids[b.ids.length - 1] : null;
+      return '<div class="bx-card" data-box="' + esc(b.key) + '"><div class="bx-row">' +
+        '<input class="form-control form-control-sm" value="' + esc(b.name) + '" maxlength="24" aria-label="Name of ' + esc(b.name) + '">' +
+        '<span class="tag' + (is2(b) ? ' t2' : '') + '">' + esc(b.label || b.type) + '</span></div>' +
+        '<p class="fine">' + (id ? 'Box ID <code>' + esc(id) + '</code>' + (b.ids.length > 1 ? ' (earlier: ' + b.ids.slice(0, -1).map(esc).join(', ') + ')' : '') + '. ' : '') + (b.connected ? 'Connected.' : 'Not connected.') + '</p></div>';
+    }).join(''));
+  }
   function renderSettings() {
     var c = state.config, lib0 = c.library, n = lib0.playlists.length + lib0.sessions.length + lib0.overrides.length;
     $('#setStoreDir').text('Everything is saved in ' + c.dir + '. Settings and preferences are in config.json, which also keeps the list of saved files below so they load quickly.');
@@ -849,8 +994,10 @@
   }
   function renderLibFoot() {
     var w = lib.id && wfById[lib.id];
+    var multi = state && state.multi;
+    $('#libTitle').text('Waveform library' + (multi ? ' for ' + viewBox().name : ''));
     $('#libPick').toggleClass('is-empty', !w).text(w
-      ? w.name + ' for ' + fmtLong(lib.dur) + ' on ' + (lib.ch === 'AB' ? 'both channels' : 'channel ' + lib.ch) + ', ' + (lib.level ? fmtLevel(lib.level).toLowerCase() + ' from the base level' : 'at the base level')
+      ? w.name + ' for ' + fmtLong(lib.dur) + ' on ' + (lib.ch === 'AB' ? 'both channels' : 'channel ' + lib.ch) + (multi ? ' of ' + viewBox().name : '') + ', ' + (lib.level ? fmtLevel(lib.level).toLowerCase() + ' from the base level' : 'at the base level')
       : 'Select a waveform to add it.');
     $('#btnLibAdd').prop('disabled', !w);
     $('#libLevel span').text(fmtLevel(lib.level));
@@ -862,7 +1009,7 @@
   function bind() {
     $('#btnTheme').on('click', function () { setPrefs({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' }); });
     if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', function () { if (themePref === 'system') applyTheme(); });
-    $('#btnStopAll').on('click', function () { sendThen('stopAll', {}, 'Stopped. Both base levels are at 0 and overrides are cancelled.'); });
+    $('#btnStopAll').on('click', function () { sendThen('stopAll', {}, state && state.multi ? 'Stopped. Every box is at 0 and overrides are cancelled.' : 'Stopped. Both base levels are at 0 and overrides are cancelled.'); });
     $('#btnShowPair').on('click', function () {
       var open = $('body').toggleClass('pair-open').hasClass('pair-open');
       $(this).text(open ? 'Hide pairing code' : 'Show pairing code');
@@ -891,6 +1038,30 @@
     });
     $('#output').on('click', '[data-bump]', function () {
       send('bump', { ch: $(this).closest('.chan').data('ch'), delta: +$(this).data('bump') });
+    });
+
+    // several boxes
+    $(document).on('click', '[data-view]', function () { setView($(this).data('view')); });
+    $('#boxes').on('click', '[data-act="stopbox"]', function () {
+      var key = $(this).closest('[data-box]').data('box');
+      sendThen('stopBox', { box: key }, boxByKey(key).name + ' stopped. Its channels are at 0.');
+    });
+    var lastBoxSent = 0;
+    $('#boxes').on('input', '.level', function () {
+      var $r = $(this), $l = $r.closest('.lane'), v = +$r.val();
+      setFill($r);
+      $l.find('[data-level]').text(v);
+      var now = Date.now();
+      if (now - lastBoxSent > 120) { lastBoxSent = now; send('intensity', { box: $l.data('box'), ch: $l.data('ch'), target: v }); }
+    }).on('change', '.level', function () {
+      var $r = $(this), $l = $r.closest('.lane');
+      send('intensity', { box: $l.data('box'), ch: $l.data('ch'), target: +$r.val() });
+    });
+    $('#ovBoxSeg').on('click', 'button', function () { ovf.box = $(this).data('ovbox') === 'all' ? 'all' : 'view'; ovChanged(); syncControls(); });
+    $('#setBoxList').on('change', 'input', function () {
+      var key = $(this).closest('[data-box]').data('box'), name = $.trim(this.value);
+      if (!name) { this.value = boxByKey(key).name; return; }
+      send('renameBox', { box: key, name: name });
     });
 
     // override form
@@ -1070,12 +1241,25 @@
     if (msg.t === 'online') { $('#offline').prop('hidden', true); return; }
     if (msg.t === 'tick') {
       if (!state) return;
-      CHS.forEach(function (ch) {
-        var t = msg.playlists[ch], p = pl(ch);
-        p.index = t.index; p.cursor = t.cursor; p.order = t.order; p.nextOrder = t.nextOrder; p.pos = t.pos; p.status = t.status;
-        anchor[ch] = { pos: t.pos, at: now };
-        state.overrides[ch] = msg.overrides[ch]; anchor.ov[ch] = now;
-      });
+      if (msg.boxes) {
+        msg.boxes.forEach(function (tb) {
+          var b = boxByKey(tb.key);
+          if (!b) return;
+          CHS.forEach(function (ch) {
+            var t = tb.playlists[ch], p = b.playlists[ch];
+            p.index = t.index; p.cursor = t.cursor; p.order = t.order; p.nextOrder = t.nextOrder; p.pos = t.pos; p.status = t.status;
+            b.overrides[ch] = tb.overrides[ch];
+            if (b.key === viewKey) { anchor[ch] = { pos: t.pos, at: now }; anchor.ov[ch] = now; }
+          });
+        });
+      } else {
+        CHS.forEach(function (ch) {
+          var t = msg.playlists[ch], p = pl(ch);
+          p.index = t.index; p.cursor = t.cursor; p.order = t.order; p.nextOrder = t.nextOrder; p.pos = t.pos; p.status = t.status;
+          anchor[ch] = { pos: t.pos, at: now };
+          state.overrides[ch] = msg.overrides[ch]; anchor.ov[ch] = now;
+        });
+      }
       state.session.status = msg.session.status; state.session.elapsed = msg.session.elapsed;
       anchor.sess = { elapsed: msg.session.elapsed, at: now };
       anchor.rate = msg.clockRate || 1;
@@ -1083,37 +1267,46 @@
       return;
     }
     state = msg.state;
+    adopt(state);
+    renderState(now);
+  }
+
+  /** Draws the page from `state`. Runs for every state message, and when another box is chosen. */
+  function renderState(now) {
     refreshViewMax();
     CHS.forEach(function (ch) { anchor[ch] = { pos: pl(ch).pos, at: now }; anchor.ov[ch] = now; });
     anchor.sess = { elapsed: state.session.elapsed, at: now };
     anchor.rate = state.clockRate || 1;
 
-    update('link', [state.link, state.device, state.app], renderLink);
+    update('link', [state.serverLink, state.link, state.device, state.app, viewKey, state.boxes.map(function (b) { return [b.key, b.name, b.connected, b.device && b.device.battery]; })], renderLink);
+    update('boxes', state.boxes.map(function (b) { return [b.key, b.name, b.type, b.connected, b.app, CHS.map(function (ch) { return b.channels[ch].cap; })]; }).concat([viewKey]), renderBoxes);
+    update('boxbar', [state.boxes.map(function (b) { return [b.key, b.name, b.type, b.connected]; }), viewKey], renderBoxBar);
+    update('boxset', state.boxes.map(function (b) { return [b.key, b.name, b.type, b.connected, b.ids]; }), renderBoxSettings);
     update('pair', state.pairing, renderPairing);
     update('out', [state.channels, state.limits, state.link, CHS.map(function (ch) { var o = state.overrides[ch], p = pl(ch); return [o && o.phase === 'active' ? o.delta : null, p.status, p.held, p.index]; })], renderOutput);
     CHS.forEach(function (ch) {
       var p = pl(ch);
-      update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, capOf(ch), vmax], function () { renderList(ch); });
+      update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, capOf(ch), vmax, viewKey, state.multi, viewBox().type], function () { renderList(ch); });
     });
     update('menus', [state.saved, state.session.name, state.session.dirty, CHS.map(function (ch) { var p = pl(ch); return [p.name, p.dirty, p.items.length]; })], renderMenus);
-    update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, CHS.map(function (ch) { return pl(ch).items.length; })], renderSession);
+    update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, state.multi, viewKey, CHS.map(function (ch) { return pl(ch).items.length; })], renderSession);
     if (!prefsApplied) {      // first state: seed the forms from the preferences saved in config.json
       prefsApplied = true;
       var pf = state.prefs;
-      if (pf.ovForm && wfById[pf.ovForm.wf]) ovf = $.extend({}, ovf, pf.ovForm);
+      if (pf.ovForm && wfById[pf.ovForm.wf]) ovf = $.extend({}, ovf, pf.ovForm, { box: 'view' });
       if (pf.libDur) lib.dur = pf.libDur;
-      renderLibFoot();
     }
+    renderLibFoot();
     update('theme', state.prefs.theme, function () { themePref = state.prefs.theme; applyTheme(); });
     update('settings', [state.limits, state.config], renderSettings);
     update('buttons', [state.buttons, state.saved.overrides.map(function (o) { return o.name; })], renderButtons);
     announcePress();
     if ($('#settingsModal').hasClass('show')) paintSetMax();   // the drop warning follows the base levels while the dialog is open
-    update('ovceil', [state.limits.ceiling, prefsApplied], renderOvForm);
+    update('ovceil', [state.limits.ceiling, prefsApplied, state.multi, viewKey, ovf.box], renderOvForm);
     updateProgress();
     requestDraw();
     syncControls();
-    $('#mockbar [data-mock-link]').each(function () { $(this).toggleClass('active', $(this).data('mock-link') === state.link); });
+    $('#mockbar [data-mock-link]').each(function () { $(this).toggleClass('active', $(this).data('mock-link') === state.serverLink); });
     $('#mockbar [data-mock-speed]').each(function () { $(this).toggleClass('active', +$(this).data('mock-speed') === (state.clockRate || 1)); });
   }
 

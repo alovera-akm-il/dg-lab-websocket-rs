@@ -9,6 +9,7 @@ It needs nothing but Python 3.8 or newer (the WebSocket client is built in).
     dgctl.py add A TIDE 60 --level +6
     dgctl.py play
     dgctl.py stop
+    dgctl.py boxes                      (with more than one box; `--box box-2` says which one a command is for)
 
 `dgctl.py manual` prints the full manual (scripts/README.md). `dgctl.py <command> --help` explains one command.
 """
@@ -332,9 +333,15 @@ def clamp(v, lo, hi):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+# Commands that are about one box's playlists, channels or overrides. `--box` names the box they are for.
+BOX_CMDS = {"play", "pause", "halt", "next", "prev", "jump", "mode", "add", "remove", "move", "update", "clear", "save", "load",
+            "override", "cancelOverride", "intensity", "bump"}
+
+
 class Console:
-    def __init__(self, base_url, timeout=3.0):
+    def __init__(self, base_url, timeout=3.0, box=None):
         self.timeout = timeout
+        self.box_key = box
         base_url = base_url.rstrip("/")
         u = urllib.parse.urlparse(base_url if "://" in base_url else "http://" + base_url)
         self.root = urllib.parse.urlunparse(u)
@@ -346,6 +353,10 @@ class Console:
             self.pump(0.5)
         if self.state is None:
             raise WSError("connected, but the server sent no state")
+        if box not in (None, "all"):
+            keys = [b["key"] for b in self.state.get("boxes") or []]
+            if box not in keys:
+                raise Usage("there is no box %r. %s" % (box, ("The boxes are: %s." % ", ".join(keys)) if keys else "This server does not report boxes."))
 
     # -- state -------------------------------------------------------------------------------------------------------
     def pump(self, wait):
@@ -359,15 +370,41 @@ class Console:
             return True
         if m.get("t") == "state":
             self.state = m["state"]
+            self._adopt()
         elif m.get("t") == "tick" and self.state:
-            for ch in ("A", "B"):
-                for k in ("index", "cursor", "order", "nextOrder", "pos", "status"):
-                    if k in m["playlists"][ch]:
-                        self.state["playlists"][ch][k] = m["playlists"][ch][k]
-                self.state["overrides"][ch] = m["overrides"][ch]
+            if m.get("boxes") and self.state.get("boxes"):
+                for tb in m["boxes"]:
+                    b = next((x for x in self.state["boxes"] if x["key"] == tb["key"]), None)
+                    if b is None:
+                        continue
+                    for ch in ("A", "B"):
+                        for k in ("index", "cursor", "order", "nextOrder", "pos", "status"):
+                            if k in tb["playlists"][ch]:
+                                b["playlists"][ch][k] = tb["playlists"][ch][k]
+                        b["overrides"][ch] = tb["overrides"][ch]
+            else:
+                for ch in ("A", "B"):
+                    for k in ("index", "cursor", "order", "nextOrder", "pos", "status"):
+                        if k in m["playlists"][ch]:
+                            self.state["playlists"][ch][k] = m["playlists"][ch][k]
+                    self.state["overrides"][ch] = m["overrides"][ch]
             self.state["session"]["status"] = m["session"]["status"]
             self.state["session"]["elapsed"] = m["session"]["elapsed"]
         return True
+
+    def _adopt(self):
+        """Points the single-box fields of the state at the chosen box (the first, unless --box names another), so every
+        command below, which reads `state["channels"]` and the rest, works on that box. `link` becomes that box's."""
+        s = self.state
+        boxes = s.get("boxes")
+        if not boxes:
+            return
+        key = self.box_key if self.box_key not in (None, "all") else boxes[0]["key"]
+        b = next((x for x in boxes if x["key"] == key), boxes[0])
+        s["serverLink"] = s["link"]
+        for k in ("channels", "playlists", "overrides", "device"):
+            s[k] = b[k]
+        s["link"] = "ready" if b["connected"] else ("attached" if s["serverLink"] == "ready" else s["serverLink"])
 
     def wait_for(self, predicate, timeout=None):
         """Reads until `predicate(state)` is true. False if it never became true in time."""
@@ -387,7 +424,10 @@ class Console:
             self.pump(max(0.01, end - time.monotonic()))
 
     def send(self, cmd, arg=None):
-        self.ws.send_text(json.dumps({"cmd": cmd, "arg": arg or {}}))
+        arg = dict(arg or {})
+        if self.box_key and cmd in BOX_CMDS and "box" not in arg:
+            arg["box"] = self.box_key
+        self.ws.send_text(json.dumps({"cmd": cmd, "arg": arg}))
 
     def close(self):
         self.ws.close()
@@ -460,6 +500,11 @@ def status_lines(con):
     box = "%s, %s" % (dev["name"], link) if s["link"] == "ready" else link
     if s["link"] == "ready":
         box += ", battery %s%%" % dev["battery"] if dev.get("battery") is not None else ", battery not reported"
+    boxes = s.get("boxes") or []
+    if len(boxes) > 1:
+        shown = next((b for b in boxes if b["device"] is dev), boxes[0])
+        lines.append("Boxes     " + "; ".join("%s \"%s\" (%s, %s)" % (b["key"], b["name"], b["label"], "connected" if b["connected"] else "not connected") for b in boxes))
+        lines.append("Showing   %s \"%s\". The commands act on it; choose another with --box." % (shown["key"], shown["name"]))
     lines.append("Box       %s" % box)
     ping = (s.get("app") or {}).get("ping") or {}
     if ping.get("silent") is not None:
@@ -551,11 +596,16 @@ def cmd_watch(con, args):
             con.pump(0.5)
             s = con.state
             parts = []
-            for ch in ("A", "B"):
-                p, c, o = s["playlists"][ch], s["channels"][ch], s["overrides"][ch]
-                it = p["items"][p["index"]] if p["items"] and p["status"] != "stopped" else None
-                what = "%s %s %s/%s" % (p["status"], wave_name(it["wf"]), fmt_time(p["pos"]), fmt_time(it["dur"])) if it else ("empty" if not p["items"] else "stopped")
-                parts.append("%s: out %d%s %s%s" % (ch, c["level"], " (%s)" % circuit_text(c) if circuit_text(c) and s["link"] == "ready" else "", what, " [override %+d]" % o["delta"] if o and o["phase"] == "active" else ""))
+            boxes = s.get("boxes") or [None]
+            for bx in boxes:
+                src = bx or s
+                for ch in ("A", "B"):
+                    p, c, o = src["playlists"][ch], src["channels"][ch], src["overrides"][ch]
+                    it = p["items"][p["index"]] if p["items"] and p["status"] != "stopped" else None
+                    what = "%s %s %s/%s" % (p["status"], wave_name(it["wf"]), fmt_time(p["pos"]), fmt_time(it["dur"])) if it else ("empty" if not p["items"] else "stopped")
+                    up = (bx["connected"] if bx else s["link"] == "ready")
+                    label = ("%s " % bx["name"] if bx and len(boxes) > 1 else "") + ch
+                    parts.append("%s: out %d%s %s%s" % (label, c["level"], " (%s)" % circuit_text(c) if circuit_text(c) and up else "", what if up else "not connected", " [override %+d]" % o["delta"] if o and o["phase"] == "active" else ""))
             se = s["session"]
             line = "%s | session %s %s | %s" % (" | ".join(parts), se["status"], fmt_progress(se).replace(" of ", "/").replace(", no length limit", ""), s["link"])
             now = time.monotonic()
@@ -571,10 +621,45 @@ def cmd_watch(con, args):
         return EXIT_OK
 
 
+def _box_stopped(b):
+    return b["channels"]["A"]["base"] == 0 and b["channels"]["B"]["base"] == 0 and not b["overrides"]["A"] and not b["overrides"]["B"] and all(b["playlists"][c]["status"] == "stopped" for c in "AB")
+
+
 def cmd_stop(con, args):
     r = Result()
-    ok = r.done(con, "stopAll", {}, lambda s: s["session"]["status"] == "stopped" and s["channels"]["A"]["base"] == 0 and s["channels"]["B"]["base"] == 0 and not s["overrides"]["A"] and not s["overrides"]["B"] and all(s["playlists"][c]["status"] == "stopped" for c in "AB"),
-                "Stopped. Both channels are at 0, the session and playlists are stopped, and overrides are cancelled.")
+    if con.box_key not in (None, "all"):
+        box = next(b for b in con.state["boxes"] if b["key"] == con.box_key)
+        ok = r.done(con, "stopBox", {"box": con.box_key}, lambda s: _box_stopped(next(b for b in s["boxes"] if b["key"] == con.box_key)),
+                    "Stopped %s. Its channels are at 0, its playlists are stopped and its overrides are cancelled. The other boxes carry on." % box["name"])
+        return EXIT_OK if ok else EXIT_FAILED
+    ok = r.done(con, "stopAll", {}, lambda s: s["session"]["status"] == "stopped" and all(_box_stopped(b) for b in (s.get("boxes") or [s])),
+                "Stopped. Every channel is at 0, the session and playlists are stopped, and overrides are cancelled.")
+    return EXIT_OK if ok else EXIT_FAILED
+
+
+def cmd_boxes(con, args):
+    boxes = con.state.get("boxes") or []
+    if args.json:
+        print(json.dumps(boxes, indent=2))
+        return EXIT_OK
+    if not boxes:
+        print("This server does not report boxes.")
+        return EXIT_OK
+    for b in boxes:
+        bits = ["%s %s" % (c, "base %d, output %d" % (b["channels"][c]["base"], b["channels"][c]["level"])) for c in "AB"]
+        print("%-6s  %-14s %-11s %-14s %s   %s" % (b["key"], b["name"], b["label"], "connected" if b["connected"] else "not connected", ("ID " + b["ids"][-1]) if b.get("ids") else "no ID yet", "  ".join(bits)))
+    return EXIT_OK
+
+
+def cmd_rename(con, args):
+    keys = [b["key"] for b in con.state.get("boxes") or []]
+    if args.key not in keys:
+        raise Usage("there is no box %r. %s" % (args.key, ("The boxes are: %s." % ", ".join(keys)) if keys else "This server does not report boxes."))
+    name = " ".join(args.name).strip()[:24]
+    if not name:
+        raise Usage("give the box a name")
+    r = Result()
+    ok = r.done(con, "renameBox", {"box": args.key, "name": name}, lambda s: next(b for b in s["boxes"] if b["key"] == args.key)["name"] == name, "%s is now called %s." % (args.key, name))
     return EXIT_OK if ok else EXIT_FAILED
 
 
@@ -1055,11 +1140,13 @@ def build_parser():
     p.add_argument("--url", default=os.environ.get("DGLAB_URL", DEFAULT_URL), help="the server (default %s, or $DGLAB_URL)" % DEFAULT_URL)
     p.add_argument("--timeout", type=float, default=3.0, help="seconds to wait for the server to show a change (default 3)")
     p.add_argument("--yes", "-y", action="store_true", help="allow a single command to raise a level by more than %d" % BIG_RAISE)
+    p.add_argument("--box", default=None, help="the box a command is for, by key (see `boxes`); default the first; `all` for every box where that makes sense")
     # The same options after the command name, so `level A 80 --yes` works as well as `--yes level A 80`.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--url", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--timeout", type=float, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--yes", "-y", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--box", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command", metavar="command")
 
     def add(name, fn, help_, **kw):
@@ -1074,7 +1161,12 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="print the server's whole state as JSON")
     sp.add_argument("--full", action="store_true", help="also list every playlist item")
     add("watch", cmd_watch, "show live progress until Ctrl-C")
-    add("stop", cmd_stop, "EMERGENCY STOP: both channels to 0, everything stopped, overrides cancelled")
+    add("stop", cmd_stop, "EMERGENCY STOP: every channel to 0, everything stopped, overrides cancelled (with --box, that box only)")
+    sp = add("boxes", cmd_boxes, "list the boxes: key, name, type, whether connected, the ID the app gave it, levels")
+    sp.add_argument("--json", action="store_true", help="print them as JSON")
+    sp = add("rename", cmd_rename, "give a box a name, for example `rename box-2 Left leg`")
+    sp.add_argument("key", help="the box's key, such as box-2 (see `boxes`)")
+    sp.add_argument("name", nargs="+", help="the new name")
 
     sp = add("level", cmd_level, "set a channel's base level, or change it with +N or -N")
     ch_arg(sp)
@@ -1187,7 +1279,10 @@ def main(argv=None):
         print("dgctl.py: error: give the preset a name", file=sys.stderr)
         return EXIT_USAGE
     try:
-        con = Console(args.url, timeout=args.timeout)
+        con = Console(args.url, timeout=args.timeout, box=getattr(args, 'box', None))
+    except Usage as e:
+        print('dgctl.py: %s' % e, file=sys.stderr)
+        return EXIT_USAGE
     except WSError as e:
         print("Cannot reach the server at %s: %s\nIs it running? Use --url if it is somewhere else." % (args.url, e), file=sys.stderr)
         return EXIT_NO_SERVER

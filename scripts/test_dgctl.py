@@ -47,6 +47,19 @@ def make_state(link="ready"):
     }
 
 
+def make_multi_state():
+    """Two boxes: the first is also the top-level state, as the server sends it."""
+    s = make_state()
+    first = {"key": "box-1", "name": "Box 1", "type": "COYOTE_030", "label": "Coyote 3.0", "connected": True, "ids": ["IDzSTKAL"], "app": "x",
+             "device": s["device"], "channels": s["channels"], "playlists": s["playlists"], "overrides": s["overrides"]}
+    second = {"key": "box-2", "name": "Box 2", "type": "COYOTE_020", "label": "Coyote 2.0", "connected": True, "ids": ["VPHsTkik"], "app": "x",
+              "device": {"name": "Coyote 2.0", "slotId": "VPHsTkik", "battery": 64},
+              "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 120, "limit": None} for c in "AB"},
+              "playlists": {"A": playlist(), "B": playlist()}, "overrides": {"A": None, "B": None}}
+    s["boxes"] = [first, second]
+    return s
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # A fake console: the HTTP waveform list, and a WebSocket that holds a state and applies a few commands to it.
 # ---------------------------------------------------------------------------------------------------------------------
@@ -59,8 +72,8 @@ def frame(opcode, payload, fin=True, chunks=None):
 
 
 class FakeConsole:
-    def __init__(self, link="ready", chunked=False, ping=False, pad=0):
-        self.state = make_state(link)
+    def __init__(self, link="ready", chunked=False, ping=False, pad=0, multi=False):
+        self.state = make_multi_state() if multi else make_state(link)
         self.received = []          # commands the client sent, as {"cmd","arg"}
         self.chunked, self.ping, self.pad = chunked, ping, pad
         self.sock = socket.socket()
@@ -151,17 +164,32 @@ class FakeConsole:
         else:
             conn.sendall(data)
 
+    def target(self, arg):
+        """The box a command is for: the one it names, else the first (the top level, when the server knows of one box)."""
+        boxes = self.state.get("boxes")
+        if not boxes:
+            return self.state
+        return next((b for b in boxes if b["key"] == arg.get("box")), boxes[0])
+
     def apply(self, cmd, arg):
-        s = self.state
-        if cmd == "bump":
+        s = self.target(arg)
+        if cmd == "stopBox":
+            for c in "AB":
+                s["channels"][c]["base"] = 0
+                s["playlists"][c]["status"] = "stopped"
+                s["overrides"][c] = None
+        elif cmd == "renameBox":
+            s["name"] = arg["name"]
+        elif cmd == "bump":
             ch = s["channels"][arg["ch"]]
             ch["base"] = max(0, min(ch["cap"], ch["base"] + arg["delta"]))
         elif cmd == "intensity":
             s["channels"][arg["ch"]]["base"] = max(0, min(s["channels"][arg["ch"]]["cap"], arg["target"]))
         elif cmd == "stopAll":
-            for c in "AB":
-                s["channels"][c]["base"] = 0
-                s["playlists"][c]["status"] = "stopped"
+            for b in (self.state.get("boxes") or [self.state]):
+                for c in "AB":
+                    b["channels"][c]["base"] = 0
+                    b["playlists"][c]["status"] = "stopped"
         elif cmd == "add":
             for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
                 n = len(s["playlists"][c]["items"])
@@ -170,9 +198,9 @@ class FakeConsole:
             for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
                 s["playlists"][c]["status"] = "playing"
         elif cmd == "setButton":
-            s["buttons"][arg["n"]] = arg["action"]
+            self.state["buttons"][arg["n"]] = arg["action"]
         elif cmd == "setCeiling":
-            s["limits"]["ceiling"] = arg["value"]
+            self.state["limits"]["ceiling"] = arg["value"]
         elif cmd == "override":
             for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
                 s["overrides"][c] = {"wf": arg["wf"], "delta": arg["delta"], "dur": arg["dur"], "every": arg["every"], "times": arg["times"], "runIndex": 0, "phase": "active", "elapsed": 0, "nextIn": 0}
@@ -470,6 +498,79 @@ class Coverage(unittest.TestCase):
             src = f.read()
         for cmd in self.PAGE_COMMANDS:
             self.assertTrue('"%s"' % cmd in src, "dgctl.py never sends %s" % cmd)
+
+
+class SeveralBoxes(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole(multi=True)
+        self.addCleanup(self.c.close)
+
+    def test_status_lists_the_boxes_and_says_which_one_commands_act_on(self):
+        code, out, _ = run(["status"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("box-1 \"Box 1\" (Coyote 3.0, connected)", out)
+        self.assertIn("box-2 \"Box 2\" (Coyote 2.0, connected)", out)
+        self.assertIn("Showing   box-1", out)
+        code, out, _ = run(["--box", "box-2", "status"], self.c)
+        self.assertIn("Showing   box-2", out)
+        self.assertIn("Coyote 2.0, ready", out)
+
+    def test_without_box_a_command_names_none_and_acts_on_the_first(self):
+        self.assertEqual(run(["level", "A", "10"], self.c)[0], 0)
+        self.assertEqual(self.c.received[0]["arg"], {"ch": "A", "target": 10})
+        self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 10)
+
+    def test_box_names_the_box_in_commands_and_the_checks_read_that_box(self):
+        code, out, _ = run(["level", "A", "20", "--box", "box-2"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[0]["arg"], {"ch": "A", "target": 20, "box": "box-2"})
+        self.assertEqual(self.c.state["boxes"][1]["channels"]["A"]["base"], 20)
+        self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 0)
+        self.assertEqual(run(["--box", "box-2", "add", "A", "tide", "30"], self.c)[0], 0)
+        self.assertEqual(self.c.state["boxes"][1]["playlists"]["A"]["items"][0]["wf"], "TIDE")
+        self.assertEqual(self.c.state["boxes"][0]["playlists"]["A"]["items"], [])
+
+    def test_the_cap_is_the_chosen_boxs(self):
+        code, out, _ = run(["--box", "box-2", "level", "A", "150", "--yes"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("limited to 120", out)
+
+    def test_an_unknown_box_is_refused_before_anything_is_sent(self):
+        code, _, err = run(["--box", "box-9", "level", "A", "5"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("box-1, box-2", err)
+        self.assertEqual(self.c.received, [])
+
+    def test_stop_everything_and_stop_one_box(self):
+        self.c.state["boxes"][0]["channels"]["A"]["base"] = 30
+        self.c.state["boxes"][1]["channels"]["A"]["base"] = 40
+        code, out, _ = run(["stop", "--box", "box-2"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[0], {"cmd": "stopBox", "arg": {"box": "box-2"}})
+        self.assertEqual(self.c.state["boxes"][1]["channels"]["A"]["base"], 0)
+        self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 30, "the other box carries on")
+        code, out, _ = run(["stop"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[1]["cmd"], "stopAll")
+        self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 0)
+
+    def test_boxes_lists_them_and_rename_changes_a_name(self):
+        code, out, _ = run(["boxes"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("box-2", out)
+        self.assertIn("ID VPHsTkik", out)
+        code, out, _ = run(["rename", "box-2", "Left", "leg"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[0], {"cmd": "renameBox", "arg": {"box": "box-2", "name": "Left leg"}})
+        self.assertIn("Left leg", run(["boxes"], self.c)[1])
+        self.assertEqual(run(["rename", "box-9", "x"], self.c)[0], dgctl.EXIT_USAGE)
+
+    def test_a_server_that_knows_of_one_box_still_works(self):
+        c = FakeConsole()
+        self.addCleanup(c.close)
+        self.assertEqual(run(["boxes"], c)[0], 0)
+        self.assertIn("does not report boxes", run(["boxes"], c)[1])
+        self.assertEqual(run(["--box", "box-1", "status"], c)[0], dgctl.EXIT_USAGE)
 
 
 if __name__ == "__main__":

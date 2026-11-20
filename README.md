@@ -73,6 +73,7 @@ The relay accepts an app on any path (`/v4`, `/v4/`, `/`, ...), because the V4 p
 - **Sessions.** Run both playlists together for a set length, or until stopped. Start, pause, resume, stop.
 - **Overrides.** Temporarily add to or remove from a channel's level for a set time, once or repeating. The playlist waits and resumes.
 - **Save and reload** playlists, sessions and override presets.
+- **Several boxes.** If the app shows more than one box (a Coyote 3.0 and a 2.0 have been seen together on one phone), each gets a card in the left column with its own name, battery and channel levels, and its own Stop. A switcher above the session shows one box at a time in the session tiles, scope, override and playlists, and the other boxes get a one-line status under the tiles. Stop and the session reach every box; override can go to the box shown or to all. Boxes are named Box 1, Box 2 and so on (rename them in Settings), and their names and playlists are kept when the program restarts: a box is found again by the ID the app gives it. A Coyote 2.0 takes a different frame format, so the program converts the waveforms for it (they have not been felt on a real 2.0). Not yet: an "in use" switch, one playlist following another, a choice of what happens when a box drops (the others always carry on), saved sessions and phone buttons for any box but the first. Design: `docs/RESEARCH.md` section 6.15, with mockups and a working prototype in `mockups/`.
 - **Settings.** Max intensity (default 200), theme.
 - **Phone buttons.** The DG-LAB app has ten buttons on its socket screen. Tapping one tells this program its number (0 to 9), and what each one does is up to you: stop everything, pause or resume, next or previous item, a small level step (at most 5), run a saved override preset, cancel overrides, start, pause or stop the session. Set them in **Settings, Phone buttons** (or with `dgctl.py button`); they are saved in `config.json`. Every tap is shown on the page and logged. Stop works without a box; the rest need one, and every level is still limited by the max intensity.
 - **App health.** The program pings the app every few seconds and the page shows how quickly it answers ("App answers in 24 ms"), or "App not responding for 9 s" if the phone has gone quiet (asleep, or off the Wi-Fi). It is information only: nothing is paused because of it.
@@ -128,6 +129,8 @@ cargo run --release                                   # in one terminal
 cargo run --example sim_app -- "ws://192.168.1.133:4000/v4?tid=XXXXXXXX"   # in another
 ```
 
+Run it twice with different IDs to try two boxes: `sim_app <url> slot=IDzSTKAL` and `sim_app <url> 2.0 slot=VPHsTkik` (the second is a Coyote 2.0).
+
 Use the pairing address shown under the QR code on the page. The design preview, with fake data and no server, is the same page with `?mock` added to its address.
 
 ## Tests
@@ -136,7 +139,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-127 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app. See `docs/RESEARCH.md` section 6.11.
+158 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 

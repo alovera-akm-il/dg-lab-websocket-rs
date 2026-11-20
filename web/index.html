@@ -111,6 +111,9 @@
       <p class="app-ping" id="appPing" hidden><span class="circuit" id="appPingDot"><i aria-hidden="true"></i><span id="appPingTxt"></span></span></p>
     </section>
 
+    <!-- With more than one box: one compact card per box, in place of the single box's level controls below. -->
+    <div id="boxes" hidden></div>
+
     <section class="rail-sec" id="output" aria-labelledby="outputTitle">
       <h2 id="outputTitle">Base level</h2>
       <p class="fine out-note" id="outNote">Available once the box is connected.</p>
@@ -165,6 +168,12 @@
 
   <div class="workspace">
 
+    <!-- With more than one box: which box the session tiles, scope, override and playlists below are showing. -->
+    <div class="view-bar" id="boxBar" hidden>
+      <div><h2>Showing</h2><p class="fine" id="boxBarNote"></p></div>
+      <div class="seg" id="boxSeg" role="group" aria-label="Box shown below"></div>
+    </div>
+
     <section class="panel now" id="nowPlaying" aria-labelledby="sessTitle">
       <div class="sess-head">
         <div class="sess-id">
@@ -204,6 +213,8 @@
         </div>
       </div>
 
+      <div class="other-boxes" id="otherBoxes" hidden></div>
+
       <div class="scope-wrap">
         <canvas id="scope" height="176" aria-label="Upcoming waveform for channels A and B" role="img"></canvas>
         <div class="scope-key" aria-hidden="true"><span class="key-A">A</span><span class="key-B">B</span></div>
@@ -234,6 +245,10 @@
       </div>
 
       <div class="ov-grid">
+        <div class="ov-field" id="ovBoxField" hidden>
+          <span class="ov-label" id="ovBoxLabel">Boxes</span>
+          <div class="seg" id="ovBoxSeg" role="group" aria-labelledby="ovBoxLabel"></div>
+        </div>
         <div class="ov-field">
           <span class="ov-label" id="ovChLabel">Channels</span>
           <div class="seg" id="ovSeg" role="group" aria-labelledby="ovChLabel">
@@ -345,6 +360,11 @@
         <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
+        <section class="set-sec" id="setBoxes" aria-labelledby="setBoxTitle" hidden>
+          <h3 id="setBoxTitle">Boxes</h3>
+          <p class="fine">Every box the app has shown this program, with the name you gave it. Names and playlists are kept when the program restarts, and a box is found again by the ID the app gives it.</p>
+          <div id="setBoxList"></div>
+        </section>
         <section class="set-sec" aria-labelledby="setMaxTitle">
           <h3 id="setMaxTitle">Max intensity</h3>
           <p class="fine">No level, whether a base level, an item or an override, goes above this. The box has its own limit as well, set in the DG-LAB app, and the lower of the two applies.</p>
