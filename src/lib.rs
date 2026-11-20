@@ -1,0 +1,17 @@
+//! A web console for the DG-LAB Coyote 3.0, driven over the DG-LAB app's V4 socket protocol.
+//!
+//! The design is in `docs/DESIGN.md` and the research behind it in `docs/RESEARCH.md`.
+
+pub mod config;
+pub mod controller;
+pub mod engine;
+pub mod logging;
+pub mod model;
+pub mod net;
+pub mod protocol;
+pub mod qr;
+pub mod relay;
+pub mod sim;
+pub mod store;
+pub mod wave;
+pub mod web;

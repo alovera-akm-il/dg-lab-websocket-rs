@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Coyote console</title>
+  <script>
+    // Apply the saved theme before first paint so the page never flashes the wrong one.
+    (function () {
+      // config.json on the server is the source of truth for the theme; this is only a cache so the page never flashes.
+      var t = null;
+      try { t = localStorage.getItem('theme'); } catch (e) {}
+      if (t !== 'light' && t !== 'dark') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-link="ready">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Hard split: top half channel A, bottom half channel B. Used for playlist rows that drive both channels. -->
+    <linearGradient id="gAB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:var(--chA)"/><stop offset=".5" style="stop-color:var(--chA)"/>
+      <stop offset=".5" style="stop-color:var(--chB)"/><stop offset="1" style="stop-color:var(--chB)"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-brand" viewBox="0 0 24 24"><path d="M2 12h3.5l2-6.5 3.5 13 3-9.5 1.8 5 1.7-2H22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L9.2 4.1A.8.8 0 0 0 8 4.8z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><rect x="5" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M19 6v12a.7.7 0 0 1-1.1.6l-8.6-6a.7.7 0 0 1 0-1.2l8.6-6A.7.7 0 0 1 19 6z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><rect x="16.6" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M5 6v12a.7.7 0 0 0 1.1.6l8.6-6a.7.7 0 0 0 0-1.2l-8.6-6A.7.7 0 0 0 5 6z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2.4" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></g></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.2a1.7 1.7 0 0 0-1.7-1.7H6.2a1.7 1.7 0 0 0-1.7 1.7v7.6a1.7 1.7 0 0 0 1.7 1.7h2.3"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15L12 15.8 6.5 19.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></g></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></g></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="./">
+      <svg class="icon icon-brand" aria-hidden="true"><use href="#i-brand"/></svg>
+      <span>Coyote console</span>
+    </a>
+    <div class="link-status" id="linkStatus" role="status" aria-live="polite">
+      <span class="dot" aria-hidden="true"></span><span class="txt">Waiting for the app</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-quiet btn-icon" id="btnSettings" aria-label="Settings" title="Settings" data-bs-toggle="modal" data-bs-target="#settingsModal">
+        <svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>
+      </button>
+      <button type="button" class="btn btn-quiet btn-icon" id="btnTheme" aria-label="Switch to dark theme">
+        <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <button type="button" class="btn btn-stop" id="btnStopAll" title="Stop all output and set both channels to 0 (Esc)">
+        <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="offline" id="offline" role="alert" hidden>Lost the connection to the server. Reconnecting. Nothing you press will reach it until then.</div>
+
+<main class="deck">
+
+  <aside class="rail">
+
+    <!-- Shown until an app has attached (or when "Show pairing code" is pressed). -->
+    <section class="rail-sec" id="pairing" aria-labelledby="pairingTitle">
+      <h2 id="pairingTitle">Pair the DG-LAB app</h2>
+      <div class="qr-tile"><img id="qrImg" alt="QR code that connects the DG-LAB app to this computer" width="240" height="240"></div>
+      <ol class="steps">
+        <li>Put your phone on the same Wi-Fi as this computer.</li>
+        <li>In the DG-LAB app, open Socket control.</li>
+        <li>Scan this code.</li>
+      </ol>
+      <div class="field-row">
+        <label class="visually-hidden" for="pairUrl">Pairing address</label>
+        <input id="pairUrl" class="form-control form-control-sm" type="text" readonly>
+        <button type="button" class="btn btn-quiet btn-icon" id="btnCopy" aria-label="Copy pairing address"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
+      </div>
+      <p class="fine" id="pairNet"></p>
+      <p class="waiting" id="pairWaiting"><span class="ring" aria-hidden="true"></span>Waiting for the app to scan</p>
+    </section>
+
+    <section class="rail-sec" id="device" aria-labelledby="deviceTitle">
+      <div class="device-head">
+        <div>
+          <h2 id="deviceTitle">Coyote 3.0</h2>
+          <p class="fine" id="deviceSub"></p>
+        </div>
+        <button type="button" class="btn btn-quiet btn-sm" id="btnShowPair">Show pairing code</button>
+      </div>
+      <div class="battery" id="battery" hidden>
+        <div class="battery-bar"><i id="batteryFill"></i></div>
+        <span id="batteryTxt">82%</span>
+      </div>
+    </section>
+
+    <section class="rail-sec" id="output" aria-labelledby="outputTitle">
+      <h2 id="outputTitle">Base level</h2>
+      <p class="fine out-note" id="outNote">Available once the box is connected.</p>
+
+      <div class="chan chan-A" data-ch="A">
+        <div class="chan-head">
+          <span class="chan-badge" aria-hidden="true">A</span>
+          <span class="chan-name">Channel A</span>
+          <span class="circuit" data-circuit hidden><i aria-hidden="true"></i><span></span></span>
+          <span class="chan-set" data-set></span>
+        </div>
+        <div class="chan-body">
+          <output class="chan-num num" data-level aria-label="Channel A level">0</output>
+          <div class="chan-ctl">
+            <input type="range" class="level" min="0" max="60" step="1" value="0" aria-label="Channel A target level">
+            <div class="chan-btns btn-group" role="group" aria-label="Fine adjust channel A">
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="-5">&minus;5</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="-1">&minus;1</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="1">+1</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="5">+5</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chan chan-B" data-ch="B">
+        <div class="chan-head">
+          <span class="chan-badge" aria-hidden="true">B</span>
+          <span class="chan-name">Channel B</span>
+          <span class="circuit" data-circuit hidden><i aria-hidden="true"></i><span></span></span>
+          <span class="chan-set" data-set></span>
+        </div>
+        <div class="chan-body">
+          <output class="chan-num num" data-level aria-label="Channel B level">0</output>
+          <div class="chan-ctl">
+            <input type="range" class="level" min="0" max="60" step="1" value="0" aria-label="Channel B target level">
+            <div class="chan-btns btn-group" role="group" aria-label="Fine adjust channel B">
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="-5">&minus;5</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="-1">&minus;1</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="1">+1</button>
+              <button type="button" class="btn btn-quiet btn-sm" data-bump="5">+5</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="fine ceiling-note" id="ceilingNote"></p>
+    </section>
+  </aside>
+
+  <div class="workspace">
+
+    <section class="panel now" id="nowPlaying" aria-labelledby="sessTitle">
+      <div class="sess-head">
+        <div class="sess-id">
+          <h2 id="sessTitle">Session</h2>
+          <p class="fine" id="sessSummary">Not saved</p>
+        </div>
+        <div class="sess-ctl">
+          <div class="sess-len">
+            <span class="ov-label" id="sessLenLabel">Length</span>
+            <div class="dur dur-wide" id="sessLen" role="group" aria-labelledby="sessLenLabel">
+              <button type="button" data-dir="-1" aria-label="Shorter">&minus;</button><span>30 min</span><button type="button" data-dir="1" aria-label="Longer">+</button>
+            </div>
+          </div>
+          <div class="dropdown saved-menu" id="sessMenu" data-kind="sessions"></div>
+        </div>
+      </div>
+      <div class="now-grid">
+        <div class="now-ch" data-ch="A">
+          <div class="now-top">
+            <span class="chan-badge" aria-hidden="true">A</span>
+            <span class="now-status">Stopped</span>
+            <span class="now-time num">0:00</span>
+          </div>
+          <h2 class="now-title">Nothing queued</h2>
+          <p class="now-meta"></p>
+          <div class="bar" aria-hidden="true"><i></i></div>
+        </div>
+        <div class="now-ch" data-ch="B">
+          <div class="now-top">
+            <span class="chan-badge" aria-hidden="true">B</span>
+            <span class="now-status">Stopped</span>
+            <span class="now-time num">0:00</span>
+          </div>
+          <h2 class="now-title">Nothing queued</h2>
+          <p class="now-meta"></p>
+          <div class="bar" aria-hidden="true"><i></i></div>
+        </div>
+      </div>
+
+      <div class="scope-wrap">
+        <canvas id="scope" height="176" aria-label="Upcoming waveform for channels A and B" role="img"></canvas>
+        <div class="scope-key" aria-hidden="true"><span class="key-A">A</span><span class="key-B">B</span></div>
+      </div>
+
+      <div class="transport">
+        <div class="transport-btns">
+          <button type="button" class="btn btn-ink btn-play" id="btnPlay">
+            <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Start session</span>
+          </button>
+          <button type="button" class="btn btn-quiet btn-icon btn-lg-icon" id="btnHalt" aria-label="Stop the session and return to the start" title="Stop the session and return to the start"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
+        </div>
+        <div class="sess-run">
+          <div class="sess-run-top"><span class="sess-status" id="sessStatus">Not started</span><span class="num sess-clock" id="sessClock">0:00</span></div>
+          <div class="bar" aria-hidden="true"><i id="sessBar"></i></div>
+          <p class="fine" id="npNote"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel override" id="override" aria-labelledby="ovTitle">
+      <div class="ov-head">
+        <div>
+          <h2 id="ovTitle">Override</h2>
+          <p class="fine">Temporarily add to or remove from a channel's level for a set time. The playlist waits and picks up where it left off.</p>
+        </div>
+        <div class="dropdown saved-menu" id="ovMenu" data-kind="overrides"></div>
+      </div>
+
+      <div class="ov-grid">
+        <div class="ov-field">
+          <span class="ov-label" id="ovChLabel">Channels</span>
+          <div class="seg" id="ovSeg" role="group" aria-labelledby="ovChLabel">
+            <button type="button" data-ch="A">A</button>
+            <button type="button" data-ch="B">B</button>
+            <button type="button" data-ch="AB" class="on">A+B</button>
+          </div>
+        </div>
+        <div class="ov-field">
+          <span class="ov-label" id="ovDurLabel">Duration</span>
+          <div class="dur" id="ovDur" role="group" aria-labelledby="ovDurLabel">
+            <button type="button" data-dir="-1" aria-label="Shorter">&minus;</button><span>0:05</span><button type="button" data-dir="1" aria-label="Longer">+</button>
+          </div>
+        </div>
+        <div class="ov-field ov-wave">
+          <label class="ov-label" for="ovWave">Waveform</label>
+          <select id="ovWave" class="form-select"></select>
+        </div>
+        <div class="ov-field ov-strength">
+          <label class="ov-label" for="ovStrength">Change to the level</label>
+          <div class="ov-strength-row">
+            <input type="range" class="level signed" id="ovStrength" min="-200" max="200" step="1" value="15">
+            <output class="num" id="ovStrengthNum" for="ovStrength">+15</output>
+          </div>
+          <div class="chan-btns btn-group" role="group" aria-label="Fine adjust the change">
+            <button type="button" class="btn btn-quiet btn-sm" data-ovbump="-5">&minus;5</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-ovbump="-1">&minus;1</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-ovbump="1">+1</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-ovbump="5">+5</button>
+          </div>
+        </div>
+        <div class="ov-field ov-repeat">
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="ovRepeat">
+            <label class="form-check-label" for="ovRepeat">Repeat</label>
+          </div>
+          <div class="ov-repeat-opts" id="ovRepeatOpts" hidden>
+            <div class="ov-mini">
+              <span class="ov-label" id="ovEveryLabel">Start again every</span>
+              <div class="dur" id="ovEvery" role="group" aria-labelledby="ovEveryLabel">
+                <button type="button" data-dir="-1" aria-label="Shorter">&minus;</button><span>0:30</span><button type="button" data-dir="1" aria-label="Longer">+</button>
+              </div>
+            </div>
+            <div class="ov-mini">
+              <span class="ov-label" id="ovTimesLabel">Number of runs</span>
+              <div class="dur dur-wide" id="ovTimes" role="group" aria-labelledby="ovTimesLabel">
+                <button type="button" data-dir="-1" aria-label="Fewer">&minus;</button><span>Until cancelled</span><button type="button" data-dir="1" aria-label="More">+</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ov-foot">
+        <button type="button" class="btn btn-ink" id="btnOvSend">Send override</button>
+        <p class="fine ov-summary" id="ovSummary"></p>
+      </div>
+
+      <ul class="ov-active" id="ovActive" hidden>
+        <li data-ch="A" hidden><span class="chan-badge" aria-hidden="true">A</span><span class="ov-active-text"></span><button type="button" class="btn btn-quiet btn-sm" data-cancel>Cancel</button></li>
+        <li data-ch="B" hidden><span class="chan-badge" aria-hidden="true">B</span><span class="ov-active-text"></span><button type="button" class="btn btn-quiet btn-sm" data-cancel>Cancel</button></li>
+      </ul>
+    </section>
+
+    <div class="playlists" id="playlists"></div>
+  </div>
+</main>
+
+<!-- Waveform library -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="library" aria-labelledby="libTitle">
+  <div class="offcanvas-header">
+    <h2 class="offcanvas-title" id="libTitle">Waveform library</h2>
+    <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="offcanvas" aria-label="Close library"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="lib-search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="search" class="form-control" id="libSearch" placeholder="Search waveforms" aria-label="Search waveforms" autocomplete="off">
+  </div>
+  <div class="offcanvas-body">
+    <div class="lib-grid" id="libGrid" role="listbox" aria-label="Waveforms"></div>
+    <p class="fine" id="libNone" hidden>No waveform matches that search.</p>
+  </div>
+  <div class="lib-foot" id="libFoot">
+    <p class="lib-pick" id="libPick">Select a waveform to add it.</p>
+    <div class="lib-opts">
+      <div class="chips" id="durChips" role="group" aria-label="Duration"></div>
+      <div class="seg" id="libSeg" role="group" aria-label="Add to playlist">
+        <button type="button" data-ch="A">A</button>
+        <button type="button" data-ch="B">B</button>
+        <button type="button" data-ch="AB" class="on">A+B</button>
+      </div>
+    </div>
+    <div class="lib-level">
+      <span class="ov-label" id="libLevelLabel">Level, relative to the base level</span>
+      <div class="dur dur-wide" id="libLevel" role="group" aria-labelledby="libLevelLabel">
+        <button type="button" data-dir="-1" aria-label="Lower">&minus;</button><span>Base</span><button type="button" data-dir="1" aria-label="Higher">+</button>
+      </div>
+    </div>
+    <button type="button" class="btn btn-ink w-100" id="btnLibAdd" disabled>Add to playlist</button>
+  </div>
+</div>
+
+<!-- Settings: max intensity and appearance. Saved in config.json. -->
+<div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="settingsTitle">Settings</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <section class="set-sec" aria-labelledby="setMaxTitle">
+          <h3 id="setMaxTitle">Max intensity</h3>
+          <p class="fine">No level, whether a base level, an item or an override, goes above this. The box has its own limit as well, set in the DG-LAB app, and the lower of the two applies.</p>
+          <div class="set-max">
+            <input type="range" class="level" id="setMax" min="1" max="200" step="1" value="200" aria-label="Max intensity">
+            <output class="num" id="setMaxNum" for="setMax">200</output>
+          </div>
+          <div class="chan-btns btn-group" role="group" aria-label="Fine adjust max intensity">
+            <button type="button" class="btn btn-quiet btn-sm" data-maxbump="-10">&minus;10</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-maxbump="-1">&minus;1</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-maxbump="1">+1</button>
+            <button type="button" class="btn btn-quiet btn-sm" data-maxbump="10">+10</button>
+          </div>
+          <p class="fine set-warn" id="setMaxWarn"></p>
+          <button type="button" class="btn btn-ink" id="btnSetMax" disabled>Save max intensity</button>
+        </section>
+        <section class="set-sec" aria-labelledby="setThemeTitle">
+          <h3 id="setThemeTitle">Appearance</h3>
+          <div class="seg" id="setTheme" role="group" aria-label="Theme">
+            <button type="button" data-theme="system">System</button>
+            <button type="button" data-theme="light">Light</button>
+            <button type="button" data-theme="dark">Dark</button>
+          </div>
+          <p class="fine">Applies on every device that opens this page.</p>
+        </section>
+        <section class="set-sec" aria-labelledby="setStoreTitle">
+          <h3 id="setStoreTitle">Where things are saved</h3>
+          <p class="fine" id="setStoreDir"></p>
+          <details class="set-files">
+            <summary id="setStoreSummary">Saved files</summary>
+            <div id="setStoreList"></div>
+          </details>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ink" data-bs-dismiss="modal">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Save a playlist or override preset under a name -->
+<div class="modal fade" id="saveModal" tabindex="-1" aria-labelledby="saveTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="saveForm" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title" id="saveTitle">Save playlist</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <label class="ov-label" for="saveName">Name</label>
+        <input id="saveName" class="form-control" type="text" maxlength="40" autocomplete="off" required>
+        <p class="fine" id="saveHint"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-quiet" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-ink" id="btnSaveGo">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Confirm before replacing unsaved work -->
+<div class="modal fade" id="confirmModal" tabindex="-1" aria-labelledby="confirmTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="confirmTitle">Replace the current playlist?</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body"><p id="confirmBody"></p></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-quiet" data-bs-dismiss="modal">Keep current</button>
+        <button type="button" class="btn btn-ink" id="btnConfirmGo">Replace</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-zone" aria-live="polite" aria-atomic="true">
+  <div class="toast align-items-center border-0" id="toast" role="status" data-bs-delay="2600">
+    <div class="d-flex"><div class="toast-body" id="toastBody"></div></div>
+  </div>
+</div>
+
+<!-- Design preview only: lets you flip between connection states. Remove once the real backend is wired up. -->
+<div class="mockbar" id="mockbar">
+  <span>Design preview</span>
+  <div class="btn-group btn-group-sm" role="group" aria-label="Connection state">
+    <button type="button" class="btn btn-quiet" data-mock-link="waiting">Waiting</button>
+    <button type="button" class="btn btn-quiet" data-mock-link="attached">App only</button>
+    <button type="button" class="btn btn-quiet" data-mock-link="ready">Box ready</button>
+  </div>
+  <div class="btn-group btn-group-sm" role="group" aria-label="Playback speed">
+    <button type="button" class="btn btn-quiet" data-mock-speed="1">1&times;</button>
+    <button type="button" class="btn btn-quiet" data-mock-speed="5">5&times;</button>
+  </div>
+</div>
+
+<script src="vendor/jquery/jquery.min.js"></script>
+<script src="vendor/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="js/waveform.js"></script>
+<script>
+  // The real server by default. Add ?mock to the address to run the design preview with fake data instead.
+  (function () {
+    var file = /[?&]mock\b/.test(location.search) ? 'js/mock-backend.js' : 'js/backend-ws.js';
+    document.write('<script src="' + file + '"><\/script>');
+  })();
+</script>
+<script src="js/app.js"></script>
+</body>
+</html>

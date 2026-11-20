@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Tests for dgctl.py. They need no server and no box: a small fake console runs inside the test.
+
+    python3 scripts/test_dgctl.py
+"""
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import socket
+import struct
+import sys
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dgctl  # noqa: E402
+
+WAVES = [
+    {"id": "TIDE", "name": "Tide", "frames": [[10, 10, 10, 10, 0, 0, 0, 0]] * 10},
+    {"id": "AIR_WAVES", "name": "Air Waves", "frames": [[10, 10, 10, 10, 0, 0, 0, 0]] * 13},
+    {"id": "SHADE", "name": "Shade", "frames": [[10, 10, 10, 10, 50, 50, 50, 50]] * 2},
+    {"id": "RHYTHM", "name": "Rhythm", "frames": [[10, 10, 10, 10, 0, 0, 0, 0]] * 13},
+    {"id": "RHYTHM_2", "name": "Rhythm 2", "frames": [[10, 10, 10, 10, 0, 0, 0, 0]] * 13},
+]
+
+
+def playlist(items=None):
+    return {"name": None, "dirty": False, "held": False, "mode": "loop", "status": "stopped", "index": 0, "cursor": 0,
+            "order": [], "nextOrder": [], "pos": 0, "items": items or []}
+
+
+def make_state(link="ready"):
+    return {
+        "link": link, "device": {"name": "Coyote 3.0", "slotId": "slot-0", "battery": 80}, "app": {"clientId": "x"},
+        "limits": {"ceiling": 200, "hardware": 200}, "prefs": {"theme": "system", "libDur": 30, "ovForm": {}},
+        "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None} for c in "AB"},
+        "saved": {"playlists": [], "sessions": [], "overrides": []},
+        "session": {"name": None, "dirty": False, "length": 1800, "status": "stopped", "elapsed": 0},
+        "playlists": {"A": playlist(), "B": playlist()},
+        "overrides": {"A": None, "B": None},
+        "config": {"dir": "/x", "library": []},
+    }
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A fake console: the HTTP waveform list, and a WebSocket that holds a state and applies a few commands to it.
+# ---------------------------------------------------------------------------------------------------------------------
+
+def frame(opcode, payload, fin=True, chunks=None):
+    n = len(payload)
+    head = bytes([(0x80 if fin else 0) | opcode])
+    head += bytes([n]) if n < 126 else (bytes([126]) + struct.pack(">H", n) if n < 65536 else bytes([127]) + struct.pack(">Q", n))
+    return head + payload
+
+
+class FakeConsole:
+    def __init__(self, link="ready", chunked=False, ping=False, pad=0):
+        self.state = make_state(link)
+        self.received = []          # commands the client sent, as {"cmd","arg"}
+        self.chunked, self.ping, self.pad = chunked, ping, pad
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self.url = "http://127.0.0.1:%d" % self.port
+        self.stop = False
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def close(self):
+        self.stop = True
+        self.sock.close()
+
+    def serve(self):
+        while not self.stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        try:
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += conn.recv(4096)
+            head = buf.split(b"\r\n\r\n")[0].decode()
+            buf = buf.split(b"\r\n\r\n", 1)[1]
+            lines = head.split("\r\n")
+            if "/ui/ws" not in lines[0]:
+                body = json.dumps(WAVES).encode()
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+                conn.close()
+                return
+            key = next(l.split(":", 1)[1].strip() for l in lines if l.lower().startswith("sec-websocket-key"))
+            accept = base64.b64encode(hashlib.sha1((key + dgctl.WS_GUID).encode()).digest()).decode()
+            conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+            if self.ping:
+                conn.sendall(frame(0x9, b"hi"))
+            self.push(conn)
+            while True:
+                while True:
+                    got = self.take(buf)
+                    if got is None:
+                        break
+                    op, payload, buf = got
+                    if op == 0x8:
+                        return
+                    if op == 0x1:
+                        msg = json.loads(payload)
+                        self.received.append(msg)
+                        self.apply(msg["cmd"], msg["arg"])
+                        self.push(conn)
+                data = conn.recv(4096)
+                if not data:
+                    return
+                buf += data
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    @staticmethod
+    def take(buf):
+        if len(buf) < 2:
+            return None
+        n, pos = buf[1] & 0x7F, 2
+        if n == 126:
+            if len(buf) < 4:
+                return None
+            n, pos = struct.unpack(">H", buf[2:4])[0], 4
+        if len(buf) < pos + 4 + n:
+            return None
+        mask = buf[pos:pos + 4]
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(buf[pos + 4:pos + 4 + n]))
+        return buf[0] & 0x0F, payload, buf[pos + 4 + n:]
+
+    def push(self, conn):
+        st = dict(self.state)
+        msg = {"t": "state", "state": st}
+        if self.pad:
+            msg["pad"] = "x" * self.pad
+        data = frame(0x1, json.dumps(msg).encode())
+        if self.chunked:
+            for i in range(0, len(data), 7):
+                conn.sendall(data[i:i + 7])
+        else:
+            conn.sendall(data)
+
+    def apply(self, cmd, arg):
+        s = self.state
+        if cmd == "bump":
+            ch = s["channels"][arg["ch"]]
+            ch["base"] = max(0, min(s["limits"]["ceiling"], ch["base"] + arg["delta"]))
+        elif cmd == "intensity":
+            s["channels"][arg["ch"]]["base"] = max(0, min(s["limits"]["ceiling"], arg["target"]))
+        elif cmd == "stopAll":
+            for c in "AB":
+                s["channels"][c]["base"] = 0
+                s["playlists"][c]["status"] = "stopped"
+        elif cmd == "add":
+            for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
+                n = len(s["playlists"][c]["items"])
+                s["playlists"][c]["items"].append({"id": "i%d" % n, "wf": arg["wf"], "dur": arg["dur"], "level": arg["level"]})
+        elif cmd == "play":
+            for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
+                s["playlists"][c]["status"] = "playing"
+        elif cmd == "setCeiling":
+            s["limits"]["ceiling"] = arg["value"]
+        elif cmd == "override":
+            for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
+                s["overrides"][c] = {"wf": arg["wf"], "delta": arg["delta"], "dur": arg["dur"], "every": arg["every"], "times": arg["times"], "runIndex": 0, "phase": "active", "elapsed": 0, "nextIn": 0}
+
+
+def run(argv, console):
+    """Runs dgctl against the fake console. Returns (exit code, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = dgctl.main(["--url", console.url, "--timeout", "1"] + argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class Parsing(unittest.TestCase):
+    def test_durations(self):
+        for text, secs in (("90", 90), ("90s", 90), ("5m", 300), ("1h30m", 5400), ("1:30", 90), ("1:02:03", 3723), ("2m30s", 150), ("off", 0), ("0", 0)):
+            self.assertEqual(dgctl.parse_duration(text), secs, text)
+
+    def test_bad_durations(self):
+        for text in ("", "abc", "1:x", "5x", "1:2:3:4", "m"):
+            with self.assertRaises(dgctl.Usage, msg=text):
+                dgctl.parse_duration(text)
+
+    def test_levels(self):
+        self.assertEqual(dgctl.parse_level("+6"), 6)
+        self.assertEqual(dgctl.parse_level("-4"), -4)
+        self.assertEqual(dgctl.parse_level("base"), 0)
+        with self.assertRaises(dgctl.Usage):
+            dgctl.parse_level("lots")
+
+    def test_channels(self):
+        self.assertEqual(dgctl.parse_channels("a"), ["A"])
+        self.assertEqual(dgctl.parse_channels("both"), ["A", "B"])
+        self.assertEqual(dgctl.chsel(["A", "B"]), "AB")
+        with self.assertRaises(dgctl.Usage):
+            dgctl.parse_channels("C")
+        with self.assertRaises(dgctl.Usage):
+            dgctl.one_channel("both")
+
+    def test_waveform_names(self):
+        self.assertEqual(dgctl.resolve_waveform(WAVES, "tide")["id"], "TIDE")
+        self.assertEqual(dgctl.resolve_waveform(WAVES, "air waves")["id"], "AIR_WAVES")
+        self.assertEqual(dgctl.resolve_waveform(WAVES, "AIR_WAVES")["id"], "AIR_WAVES")
+        self.assertEqual(dgctl.resolve_waveform(WAVES, "air")["id"], "AIR_WAVES")       # a unique start
+        self.assertEqual(dgctl.resolve_waveform(WAVES, "rhythm")["id"], "RHYTHM")       # an exact name beats a longer one
+        with self.assertRaises(dgctl.Usage):
+            dgctl.resolve_waveform(WAVES, "xyz")
+        with self.assertRaises(dgctl.Usage):
+            dgctl.resolve_waveform(WAVES, "r")                                         # Rhythm, Rhythm 2
+
+    def test_time_text(self):
+        self.assertEqual(dgctl.fmt_time(75), "1:15")
+        self.assertEqual(dgctl.fmt_time(3725), "1:02:05")
+        self.assertEqual(dgctl.fmt_len(0), "until stopped")
+
+
+class Client(unittest.TestCase):
+    def test_frames_in_tiny_pieces(self):
+        c = FakeConsole(chunked=True)
+        self.addCleanup(c.close)
+        code, out, _ = run(["status"], c)
+        self.assertEqual(code, 0)
+        self.assertIn("Coyote 3.0, ready", out)
+
+    def test_big_messages(self):
+        c = FakeConsole(pad=100000)
+        self.addCleanup(c.close)
+        self.assertEqual(run(["status"], c)[0], 0)
+
+    def test_ping_is_answered(self):
+        c = FakeConsole(ping=True)
+        self.addCleanup(c.close)
+        self.assertEqual(run(["status"], c)[0], 0)
+
+    def test_server_down(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dgctl.main(["--url", "http://127.0.0.1:%d" % port, "status"])
+        self.assertEqual(code, dgctl.EXIT_NO_SERVER)
+        self.assertIn("Cannot reach the server", err.getvalue())
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole()
+        self.addCleanup(self.c.close)
+
+    def sent(self):
+        return self.c.received
+
+    def test_level_absolute_and_relative(self):
+        self.assertEqual(run(["level", "A", "20"], self.c)[0], 0)
+        code, out, _ = run(["level", "A", "+5"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("base level 25, was 20", out)
+        self.assertEqual([m["cmd"] for m in self.sent()], ["intensity", "bump"])
+        self.assertEqual(self.sent()[1]["arg"], {"ch": "A", "delta": 5})
+
+    def test_big_raise_needs_yes_and_sends_nothing(self):
+        code, _, err = run(["level", "A", "80"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(run(["level", "A", "80", "--yes"], self.c)[0], 0)
+        self.assertEqual(self.c.state["channels"]["A"]["base"], 80)
+
+    def test_lowering_never_needs_yes(self):
+        self.c.state["channels"]["A"]["base"] = 150
+        self.assertEqual(run(["level", "A", "10"], self.c)[0], 0)
+
+    def test_level_over_max_is_clamped_and_said(self):
+        self.c.state["limits"]["ceiling"] = 50
+        code, out, _ = run(["level", "A", "70", "--yes"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("the max is 50", out)
+
+    def test_minus_is_a_relative_change(self):
+        self.c.state["channels"]["A"]["base"] = 20
+        self.assertEqual(run(["level", "A", "-5"], self.c)[0], 0)
+        self.assertEqual(self.sent()[0]["cmd"], "bump")
+        self.assertEqual(self.c.state["channels"]["A"]["base"], 15)
+
+    def test_needs_box(self):
+        self.c.state["link"] = "waiting"
+        for argv in (["play"], ["level", "A", "5"], ["override", "A", "+5", "5"], ["session", "start"]):
+            code, _, err = run(argv, self.c)
+            self.assertEqual(code, dgctl.EXIT_FAILED, argv)
+            self.assertIn("Nothing was sent", err)
+        self.assertEqual(self.sent(), [])
+
+    def test_stop_works_without_the_box(self):
+        self.c.state["link"] = "waiting"
+        self.c.state["channels"]["A"]["base"] = 30
+        code, out, _ = run(["stop"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Stopped", out)
+        self.assertEqual(self.sent()[0]["cmd"], "stopAll")
+
+    def test_add_play_and_playlist(self):
+        self.assertEqual(run(["add", "A", "air", "1:30", "--level", "+4"], self.c)[0], 0)
+        self.assertEqual(self.sent()[0]["arg"], {"ch": "A", "wf": "AIR_WAVES", "dur": 90, "level": 4})
+        self.assertEqual(run(["play", "A"], self.c)[0], 0)
+        code, out, _ = run(["playlist", "A"], self.c)
+        self.assertIn("Air Waves", out)
+        self.assertIn("level +4", out)
+
+    def test_add_to_both_is_one_command(self):
+        self.assertEqual(run(["add", "both", "tide", "60"], self.c)[0], 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.sent()[0]["arg"]["ch"], "AB")
+
+    def test_add_checks_before_sending(self):
+        self.assertEqual(run(["add", "A", "tide", "2"], self.c)[0], dgctl.EXIT_USAGE)
+        self.assertEqual(run(["add", "A", "tide", "2h"], self.c)[0], dgctl.EXIT_USAGE)
+        self.assertEqual(run(["add", "A", "nope", "30"], self.c)[0], dgctl.EXIT_USAGE)
+        self.assertEqual(self.sent(), [])
+
+    def test_position_out_of_range(self):
+        code, _, err = run(["jump", "A", "1"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertEqual(self.sent(), [])
+
+    def test_unconfirmed_command_is_reported_as_failed(self):
+        # a server that ignores a command: `mode` is not applied by the fake
+        code, out, _ = run(["mode", "A", "shuffle"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("did not change", out)
+
+    def test_override_guard_and_send(self):
+        self.assertEqual(run(["override", "A", "+40", "5"], self.c)[0], dgctl.EXIT_FAILED)
+        self.assertEqual(self.sent(), [])
+        code, out, _ = run(["override", "A", "-10", "5", "--every", "30s", "--times", "3"], self.c)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()[0]["arg"], {"ch": "A", "delta": -10, "dur": 5, "wf": "SHADE", "every": 30, "times": 3})
+
+    def test_override_rules(self):
+        self.assertEqual(run(["override", "A", "+5", "5", "--every", "5"], self.c)[0], dgctl.EXIT_USAGE)   # every shorter than the run
+        self.assertEqual(run(["override", "A", "+5", "5", "--times", "3"], self.c)[0], dgctl.EXIT_USAGE)    # times without every
+        self.assertEqual(run(["override", "A", "+5", "20m"], self.c)[0], dgctl.EXIT_USAGE)                  # too long
+
+    def test_max(self):
+        code, out, _ = run(["max"], self.c)
+        self.assertIn("200", out)
+        self.assertEqual(run(["max", "120"], self.c)[0], 0)
+        self.assertEqual(run(["max", "250"], self.c)[0], dgctl.EXIT_USAGE)
+
+    def test_load_unknown_name_lists_what_exists(self):
+        self.c.state["saved"]["playlists"] = [{"name": "Evening", "mode": "loop", "items": []}]
+        code, _, err = run(["load", "A", "nope"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("Evening", err)
+
+    def test_raw(self):
+        self.assertEqual(run(["raw", '{"cmd":"bump","arg":{"ch":"B","delta":2}}'], self.c)[0], 0)
+        self.assertEqual(self.c.state["channels"]["B"]["base"], 2)
+        self.assertEqual(run(["raw", "not json"], self.c)[0], dgctl.EXIT_USAGE)
+        self.assertEqual(run(["raw", '{"arg":{}}'], self.c)[0], dgctl.EXIT_USAGE)
+
+    def test_status_shows_each_channels_circuit(self):
+        self.c.state["channels"]["A"]["circuit"] = 2
+        self.c.state["channels"]["B"]["circuit"] = 1
+        code, out, _ = run(["status"], self.c)
+        self.assertIn("Channel A  base 0, output 0, circuit normal", out)
+        self.assertIn("Channel B  base 0, output 0, circuit open circuit", out)
+
+    def test_status_says_nothing_about_a_circuit_the_box_has_not_reported(self):
+        code, out, _ = run(["status"], self.c)
+        self.assertNotIn("circuit", out)
+
+    def test_status_json(self):
+        code, out, _ = run(["status", "--json"], self.c)
+        self.assertEqual(json.loads(out)["link"], "ready")
+
+    def test_manual_prints(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = dgctl.main(["manual"])
+        self.assertEqual(code, 0)
+        self.assertIn("dgctl", out.getvalue())
+
+
+class Coverage(unittest.TestCase):
+    """Every command the page can send has a command here."""
+
+    PAGE_COMMANDS = {
+        "play", "pause", "halt", "next", "prev", "jump", "mode", "add", "remove", "move", "update", "clear", "save", "load",
+        "saveSession", "loadSession", "saveOverride", "deleteSaved", "sessionStart", "sessionPause", "sessionStop",
+        "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs",
+    }
+
+    def test_every_page_command_is_reachable(self):
+        with open(dgctl.__file__, encoding="utf-8") as f:
+            src = f.read()
+        for cmd in self.PAGE_COMMANDS:
+            self.assertTrue('"%s"' % cmd in src, "dgctl.py never sends %s" % cmd)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

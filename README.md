@@ -1,2 +1,166 @@
-# dg-lab-websocket-rs
-A web socket server for rust.
+# Coyote console
+
+A web console for the DG-LAB Coyote 3.0, driven through the DG-LAB 4 app's socket control (the V4 protocol). One program, written in Rust:
+
+- serves the web page,
+- runs the V4 relay that the phone's app connects to (a port of `dglab-websocket-server`),
+- acts as the controller: it plays your playlists to the box, steers its levels, and runs overrides and timed sessions.
+
+```text
+Browser  <--http/ws-->  this program (port 4000)  <--ws-->  DG-LAB app  <--Bluetooth-->  Coyote 3.0
+```
+
+For personal use at home. The design is in [docs/DESIGN.md](docs/DESIGN.md) and the research behind it in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Run it
+
+```bash
+cargo run --release
+```
+
+Then open the address it prints (`http://<your wifi address>:4000/`), put your phone on the same Wi-Fi, and in the DG-LAB app open **Socket control** and scan the QR code on the page. When the box is connected, the page says so.
+
+The release binary is self-contained: the page and its assets are built into it.
+
+### Options
+
+Everything has a default, and settings are saved in `~/.config/dg-lab-websocket/config.json`. Flags apply to that run only and are never written back.
+
+| Flag | Meaning |
+| --- | --- |
+| `--config-dir <path>` | Where everything is saved (default `$XDG_CONFIG_HOME/dg-lab-websocket`, else `~/.config/dg-lab-websocket`) |
+| `--port <n>` | Port (default 4000) |
+| `--bind <addr>` | Address to listen on; repeat for several. `wifi` is the Wi-Fi interface's address. Default: `wifi` and `127.0.0.1` |
+| `--public-host <host>` | The host the app should connect to, if it is not the Wi-Fi address |
+| `--relay-url <url>` | Use another V4 relay instead of the built-in one |
+| `--max-intensity <n>` | Highest level the controller will ask for, 1 to 200, for this run |
+| `--override-mode temp\|step` | How overrides change the level (see below) |
+| `--log-dir <path>` | Where the log files go (default `~/.logs/dg-lab-websocket`) |
+
+Set `RUST_LOG=debug` for more detail (in the terminal and the log files).
+
+## Logs
+
+The program logs to the terminal and to files in **`~/.logs/dg-lab-websocket/`** (private to you, mode 0700, files 0600). Each connection, refusal and warning is recorded with its time (UTC), so a problem from yesterday is still there to read.
+
+- **They rotate and never grow without limit.** One file is written at a time and a new one is started when it reaches 20 MB. The oldest files are deleted so that all of them together **never take more than 500 MB**. That includes logs from earlier runs, which are trimmed when the program starts.
+- Files are named `dg-lab-YYYYMMDD-HHMMSS-NN.log` (UTC), so they sort in time order. Only files with that name are ever counted or deleted; anything else you put in the directory is left alone.
+- To change the sizes, put this in `~/.config/dg-lab-websocket/config.json` (megabytes; a file is always at most half the total):
+
+  ```json
+  "log": { "maxTotalMb": 500, "maxFileMb": 20 }
+  ```
+
+- If the log directory cannot be used, the program says so once and carries on logging to the terminal only. A failing disk can never stop it.
+
+## If a connection fails
+
+The program logs every connection and every refusal, to the terminal and to the log files (see Logs above), so they tell you what happened. `RUST_LOG=debug` adds detail.
+
+| You see | Meaning |
+| --- | --- |
+| **No `websocket from ...` line when the phone scans** | The phone never reached the program. Check it is on the same Wi-Fi as the computer, that the router is not isolating Wi-Fi clients ("AP isolation" or "guest network"), and that the address under the QR code is the computer's current Wi-Fi address. If the address changed (the router gave a new one), restart the program. |
+| `app client ... rejected: controller ... not found` | The QR code is from an earlier run. Each start, and each reconnect to the relay, makes a new pairing code. Scan the one on the page now. |
+| `websocket from ... at <path> (with a tid, so an app; ...)` followed by no `app attached` | It connected, but the app then went away. The app's own message is the useful part; note what it says. |
+| `404: ... asked for <path>` | Something asked for a page that does not exist. Harmless for a favicon, otherwise check the address. |
+| The page shows a red **Lost the connection** bar | The page's own socket dropped. It reconnects by itself every few seconds. If the program is still running, the address you opened it at may not be one it listens on (it listens on the Wi-Fi address and `127.0.0.1` by default; add others with `--bind`). |
+
+The relay accepts an app on any path (`/v4`, `/v4/`, `/`, ...), because the V4 protocol allows any, and a path that does not match the program's own would otherwise be a silent 404.
+
+## What you can do
+
+- **Two playlists, one per channel.** Items have a duration and a level relative to the channel's base level. Each playlist plays once, loops, or shuffles.
+- **Sessions.** Run both playlists together for a set length, or until stopped. Start, pause, resume, stop.
+- **Overrides.** Temporarily add to or remove from a channel's level for a set time, once or repeating. The playlist waits and resumes.
+- **Save and reload** playlists, sessions and override presets.
+- **Settings.** Max intensity (default 200), theme.
+- **Box status.** The page shows the battery and, beside each channel, what the box reports about its output circuit: Normal, Open circuit (an electrode is off or a lead is unplugged), Output fault, Blocked, or No output. It is information only; nothing is stopped because of it. It comes from the box, so it appears only if the box sends it (not yet seen on a real box).
+
+Loading never starts anything, and nothing saved can restore an intensity.
+
+## Safety
+
+This drives a device that delivers electric current to a body. Read this once.
+
+- **Stop is always on screen** (red, top right, also the `Esc` key). It clears both channels' queues on the box, sets both channels to 0 and cancels everything. If the page has lost its connection to the server it says so and does not pretend the command was sent.
+- **The server clamps every level** to 0 and the max intensity. The page is never trusted. The box also has its own soft limit, set in the DG-LAB app, which the lower of the two honours.
+- **Base levels are never saved or restored.** Starting the program, connecting the box or loading a playlist never changes the output. When the box connects, its current level is adopted as the base, and a turn of the wheel on the box is adopted too, never fought.
+- **There is no password.** Anyone on your Wi-Fi who can reach the port can drive the box. That is a deliberate choice for a private home network; if the machine is reachable from elsewhere (a VPN, for example), think before adding that address to `bind`.
+- **The first time, go slowly.** The things only the box can answer are listed below. Try overrides at a small change first.
+
+## Saved files
+
+Everything lives in `~/.config/dg-lab-websocket/` (private to you, mode 0700, files 0600):
+
+| Path | What |
+| --- | --- |
+| `config.json` | Settings, UI preferences and the index of saved files (name and file slug) |
+| `playlists/*.json` | One saved playlist per file |
+| `sessions/*.json` | One saved session per file |
+| `overrides/*.json` | One override preset per file |
+| `workspace.json` | Where you left off: the playlists and session length. Restored stopped, never with a level |
+
+(The logs are kept separately, in `~/.logs/dg-lab-websocket/`.)
+
+Files are plain JSON, so you can copy, back up or edit them. One dropped in by hand is picked up the next time the program starts. A file that cannot be read is skipped and left exactly as it is.
+
+## Control it from a terminal
+
+`scripts/dgctl.py` does everything the page does, from the command line: levels, playlists, sessions, overrides, saved files, the emergency stop. It is a single Python file with no dependencies.
+
+```bash
+python3 scripts/dgctl.py status
+python3 scripts/dgctl.py level A 10
+python3 scripts/dgctl.py add A tide 1m && python3 scripts/dgctl.py play A
+python3 scripts/dgctl.py stop
+```
+
+It refuses to send anything the box cannot act on, and a single command cannot raise a level by more than 30 without `--yes`. The manual is [scripts/README.md](scripts/README.md) (or `dgctl.py manual`).
+
+## Trying it without the box
+
+A simulated DG-LAB app is included. It checks every frame against the hardware's limits, applies level steps with a soft limit, and prints what the box receives:
+
+```bash
+cargo run --release                                   # in one terminal
+cargo run --example sim_app -- "ws://192.168.1.133:4000/v4?tid=XXXXXXXX"   # in another
+```
+
+Use the pairing address shown under the QR code on the page. The design preview, with fake data and no server, is the same page with `?mock` added to its address.
+
+## Tests
+
+```bash
+cargo test
+```
+
+109 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app. See `docs/RESEARCH.md` section 6.11.
+
+## Not yet verified on a real box
+
+These are the things the documents do not settle (see `docs/RESEARCH.md`, section 7):
+
+1. Does the app's temporary-intensity command accept a **negative** amount, and does the level return afterwards? If not, use `--override-mode step`.
+2. How the app and box behave when a level step would pass the box's **soft limit**.
+3. How closely the page's play position tracks the box (the schedule assumes about two seconds of queue).
+4. Whether the box sends the per-channel circuit status (`channelAStatus`, `channelBStatus`) the way the V4 documentation describes. If it does not, the status just does not appear.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/relay.rs` | The V4 relay |
+| `src/engine.rs` | Playlists, sessions, overrides, level steering, the schedule of pulses |
+| `src/controller.rs` | The controller's connection to a relay |
+| `src/web.rs` | The page, the QR code and the live feed |
+| `src/config.rs`, `src/store.rs` | `config.json`, the saved files, `workspace.json` |
+| `src/logging.rs` | The rotating log files |
+| `src/protocol.rs`, `src/wave.rs`, `src/model.rs` | Device messages, the 24 waveforms, shared types |
+| `src/sim.rs`, `examples/sim_app.rs` | The simulated app |
+| `scripts/` | `dgctl.py`, the terminal control, with its manual and tests |
+| `web/` | The page: Bootstrap, jQuery and the font are vendored, so it works offline |
+| `docs/` | `DESIGN.md` and `RESEARCH.md` |
+
+## Licence
+
+The code is MIT (see `LICENSE`). The waveform tables in `web/data/waveforms.json` are derived from `dglab-kit` (GPL-3.0) and are included for personal, non-commercial use only; see `docs/RESEARCH.md`, section 5.

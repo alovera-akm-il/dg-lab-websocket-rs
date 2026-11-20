@@ -1,0 +1,285 @@
+# dgctl: control the Coyote console from a terminal
+
+`dgctl.py` does everything the web page does, from the command line. It talks to the running server over the same WebSocket the page uses, so the page and the terminal always agree: change something in one and the other shows it at once.
+
+It needs only **Python 3.8 or newer**. There is nothing to install; the WebSocket client is built in.
+
+```bash
+python3 scripts/dgctl.py status
+```
+
+Read this once: the commands drive a device that delivers electric current to a body. Start low, and keep `stop` in mind (see [Safety](#safety)).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Connecting](#connecting)
+- [Safety](#safety)
+- [Writing times, levels and names](#writing-times-levels-and-names)
+- [Commands](#commands)
+- [Everything the page can do](#everything-the-page-can-do)
+- [Using it in scripts](#using-it-in-scripts)
+- [Exit codes](#exit-codes)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
+- [Tests](#tests)
+
+## Quick start
+
+The server must be running and the phone's app paired (the page shows **ready**). Then:
+
+```bash
+dgctl.py status                       # what is going on
+dgctl.py level both 10                # base level 10 on both channels
+dgctl.py add A tide 1m                # add the waveform Tide for one minute to channel A's playlist
+dgctl.py add A "air waves" 90s --level +4
+dgctl.py mode A loop
+dgctl.py play A                       # start channel A
+dgctl.py override A +10 8             # for 8 seconds, add 10 to channel A's level
+dgctl.py stop                         # EMERGENCY STOP
+```
+
+Add an alias or put the folder on your `PATH` if you like: `alias dgctl='python3 ~/dg-lab-websocket-rs/scripts/dgctl.py'`. The examples below assume `dgctl.py` is runnable (`chmod +x` is already done, so `./scripts/dgctl.py status` works too).
+
+Each command sends what you asked for, **waits for the server's state to show it happened**, and prints one line saying what changed. If the state does not change it says so and exits with 1, so you are never told something worked when it did not.
+
+## Connecting
+
+By default it connects to `http://127.0.0.1:4000`, the server on the same computer. To reach it elsewhere:
+
+| How | Example |
+| --- | --- |
+| `--url` (before or after the command) | `dgctl.py --url http://192.168.1.133:4000 status` |
+| `DGLAB_URL` environment variable | `export DGLAB_URL=http://192.168.1.133:4000` |
+
+`--timeout <seconds>` (default 3) is how long a command waits for the change to show up.
+
+The server listens on the Wi-Fi address and `127.0.0.1` by default, so from another computer on your network use the Wi-Fi address that the server prints. From outside the house, use your VPN. There is no password (see the main README).
+
+## Safety
+
+- **`stop` is always allowed and needs nothing.** It sets both channels to 0, stops both playlists and the session, cancels overrides, and clears what the box has queued. It works even when no box is connected. Put it where you can type it fast.
+- **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
+- **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
+- **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`). The box has its own soft limit as well, set in the DG-LAB app.
+- **Loading never starts anything.** `load` and `session load` leave things stopped. Nothing saved holds a level.
+- **Base levels follow the box.** When a box connects, its current level becomes the base, so a freshly connected box is never jerked to a stored value.
+
+## Writing times, levels and names
+
+**Times** (item lengths, override lengths, session length, `--every`):
+
+| You write | Means |
+| --- | --- |
+| `90` or `90s` | 90 seconds |
+| `5m` | 5 minutes |
+| `1h30m` | 1 hour 30 minutes |
+| `1:30` | 1 minute 30 seconds (`m:ss`) |
+| `1:02:03` | 1 hour 2 minutes 3 seconds (`h:mm:ss`) |
+| `off` | no length (only for `session length`: run until stopped) |
+
+Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override 1 to 600 seconds, a session up to 8 hours or until stopped.
+
+**Levels.** `level` takes an absolute number (`30`) or a change (`+5`, `-5`). An item's `--level` and an override's change are *relative to the channel's base level*: `+6`, `-4`, or `base` for the same as the base. The output is always the base plus that, kept between 0 and the max.
+
+**Channels** are `A`, `B` or `both` (not case sensitive). Commands that take a channel and are optional default to both.
+
+**Waveforms** are matched by id or name, ignoring case, spaces and underscores: `tide`, `TIDE`, `"air waves"` and `AIR_WAVES` all work, and so does a start that is unique (`air`). If a name matches more than one waveform you are told which. `dgctl.py waveforms` lists them.
+
+**Item numbers** start at 1, as on the page.
+
+**Saved names** (playlists, sessions, presets) are matched ignoring case. Quote names with spaces: `load A "Evening routine"`.
+
+## Commands
+
+`dgctl.py <command> --help` explains any one of them. Options such as `--yes`, `--url` and `--timeout` work before or after the command name.
+
+### Looking
+
+| Command | What it does |
+| --- | --- |
+| `status` | The box, max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
+| `watch` | Live one-line progress that refreshes until Ctrl-C. Piped, it prints a new line when something changes. |
+| `playlist [A\|B\|both]` | The items of a playlist with the level each one outputs. `>` marks the one playing. |
+| `waveforms` | The 24 built-in waveforms (id, name, how long one repeat is). |
+| `saved` | Saved playlists, sessions and override presets. |
+
+The **circuit status** on each channel line is what the box reports about that channel's output: `no output`, `open circuit` (an electrode is off, a lead is unplugged or there is no contact), `normal`, `output fault` or `blocked`. It is shown only when the box has reported one, and it is information, not a warning: nothing is stopped because of it.
+
+### Levels
+
+| Command | What it does |
+| --- | --- |
+| `level <ch> <N>` | Set the base level, for example `level A 20` or `level both 0`. |
+| `level <ch> +N` / `-N` | Change it by an amount, for example `level B -5`. |
+| `max [N]` | Show, or set, the max intensity (1 to 200). It is saved, and a channel above it is lowered. |
+| `stop` | **Emergency stop** (see Safety). |
+
+The server moves the box's level one step at a time and the printed line confirms the *base* you asked for. `status` shows the output while it catches up.
+
+### Playing
+
+Playlist commands take a channel, and default to `both`.
+
+| Command | What it does |
+| --- | --- |
+| `play [ch]` | Start or resume. Needs the box. |
+| `pause [ch]` | Pause where it is. |
+| `halt [ch]` | Stop and go back to the start. |
+| `next [ch]` / `prev [ch]` | Next item; previous item (or the start of this one). |
+| `jump <ch> <n>` | Play item *n* now. |
+| `mode <ch> once\|loop\|shuffle` | The play order. |
+
+### Editing a playlist
+
+| Command | What it does |
+| --- | --- |
+| `add <ch> <waveform> <duration> [--level +N]` | Add an item. `add both tide 1m` adds it to both playlists. |
+| `set <ch> <n> [--dur T] [--level +N]` | Change an item's length and/or level. |
+| `move <ch> <n> <to>` | Move item *n* to position *to*. |
+| `remove <ch> <n>` | Remove item *n*. |
+| `clear <ch>` | Empty the playlist (it stops). |
+
+### Saved playlists
+
+| Command | What it does |
+| --- | --- |
+| `save <A\|B> <name>` | Save the channel's playlist under a name (an existing name is replaced). |
+| `load <A\|B> <name>` | Load a saved playlist onto the channel. It stays stopped: use `play`. |
+| `delete playlist <name>` | Delete a saved playlist. |
+
+### Sessions
+
+A session runs both playlists together for a set length, or until stopped. The clock pauses while an override holds a channel that is the only thing playing.
+
+| Command | What it does |
+| --- | --- |
+| `session start` | Start (or resume) both playlists and the clock. Needs the box. |
+| `session pause` | Pause both. |
+| `session stop` | Stop both and rewind the clock. |
+| `session length <T>` | Set the length, for example `session length 45m` or `session length off`. |
+| `session save <name>` / `session load <name>` | Save the session (both playlists and the length), or load one (stopped). |
+| `session status` | Name, state and clock. |
+| `delete session <name>` | Delete a saved session. |
+
+### Overrides
+
+An override temporarily adds to or takes from a channel's level for a time, then the level returns and the playlist carries on from where it was.
+
+```bash
+dgctl.py override A +10 8                           # +10 for 8 seconds
+dgctl.py override both -5 20 --wave tide            # -5 for 20 seconds with the Tide waveform
+dgctl.py override A +8 5 --every 45s --times 6      # 5 seconds, every 45 seconds, 6 times
+dgctl.py override A +8 5 --every 45s                # ... until cancelled
+dgctl.py override-cancel A
+```
+
+| Command | What it does |
+| --- | --- |
+| `override <ch> <±N> <duration>` | Run one. `--wave <waveform>` (default Shade, a steady output), `--every <T>` repeat (the time between starts, longer than the override), `--times <n>` how many runs (needs `--every`). Needs the box. |
+| `override-cancel [ch]` | Cancel an override (default both). |
+| `preset list` | Saved override presets. |
+| `preset save <name> [ch] [±N] [duration]` | Save one: `preset save Pulse A +8 5 --every 20s --times 2`. It does not run it. |
+| `preset run <name> [ch]` | Run a saved one, on its own channel or on `ch`. |
+| `delete preset <name>` | Delete one. |
+
+### Preferences
+
+| Command | What it does |
+| --- | --- |
+| `theme system\|light\|dark` | The page's theme (saved, and shared by every device that opens the page). |
+| `prefs [--theme T] [--lib-dur D]` | Show them, or set the theme and the default length for new items. |
+
+### Anything else
+
+| Command | What it does |
+| --- | --- |
+| `raw '<json>'` | Send any command in the page's own format, for example `raw '{"cmd":"bump","arg":{"ch":"A","delta":2}}'`. Add `--json-out` to print the state afterwards. No safety checks are applied to it. |
+| `manual` | Print this manual. |
+
+## Everything the page can do
+
+Each action in the page and the command that does it:
+
+| On the page | Command |
+| --- | --- |
+| Stop | `stop` |
+| Channel level (slider, fields, +/-) | `level` |
+| Play, pause, stop (rewind), next, previous, click an item to jump | `play`, `pause`, `halt`, `next`, `prev`, `jump` |
+| Play once / loop / shuffle | `mode` |
+| Add a waveform to a playlist | `add` |
+| Change an item's length or level | `set` |
+| Drag an item | `move` |
+| Remove an item, clear the playlist | `remove`, `clear` |
+| Save, load and delete a playlist | `save`, `load`, `delete playlist` |
+| Session start, pause, stop | `session start`, `session pause`, `session stop` |
+| Session length | `session length` |
+| Save, load and delete a session | `session save`, `session load`, `delete session` |
+| Override: send, cancel | `override`, `override-cancel` |
+| Override presets: save, delete, use | `preset save`, `delete preset`, `preset run` |
+| Max intensity | `max` |
+| Theme, default item length | `theme`, `prefs` |
+| See the state | `status`, `watch`, `playlist`, `saved` |
+
+The page's remembered override form (the last values typed into it) is the only thing without its own command; it is a convenience of the page. `raw` can set it.
+
+## Using it in scripts
+
+Commands exit with 0 on success, so they chain with `&&`. A timed routine in a shell script:
+
+```bash
+#!/usr/bin/env bash
+set -e
+dgctl=~/dg-lab-websocket-rs/scripts/dgctl.py
+
+$dgctl stop
+$dgctl clear both
+$dgctl add A tide 2m
+$dgctl add A "air waves" 3m --level +4
+$dgctl mode A once
+$dgctl level A 12
+$dgctl play A
+sleep 150
+$dgctl override A +6 10
+```
+
+Notes for scripts:
+
+- A script is not watching. Put `trap 'python3 .../dgctl.py stop' EXIT INT TERM` at the top if a failure should stop the output.
+- `status --json` gives the full state for `jq`: `dgctl.py status --json | jq '.channels.A.level'`.
+- Use `--yes` deliberately and sparingly. Without it, a script that asks for a big jump fails safely instead.
+- `watch` prints a new line whenever something changes when its output is piped, so `dgctl.py watch | tee session.log` makes a record.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done, and the state showed it |
+| 1 | Not done: the box is not ready, a safety check refused, the name was not found, or the server did not show the change in time |
+| 2 | The command line was wrong (the message says how) |
+| 3 | Could not connect to the server, or the connection was lost |
+
+## Troubleshooting
+
+| You see | Meaning |
+| --- | --- |
+| `Cannot reach the server at ...` | The server is not running, or the address or port is different. Use `--url` or `DGLAB_URL`. |
+| `... needs the box, and no app is connected. Nothing was sent.` | The phone's app has not paired. Scan the QR code on the page. |
+| `... the app is connected but the box is not.` | The app is paired but the box is not connected to the app over Bluetooth. |
+| `Sent, but the server's state did not change as expected.` | The server did not apply it. Run `status`, and check the server's terminal or its log in `~/.logs/dg-lab-websocket/`. Try a longer `--timeout` if the box is slow to answer. |
+| `would raise the level by N at once ... --yes` | The safety check on big raises. Check the number. |
+| A level looks lower than you set | The box has its own soft limit, or the max intensity is lower. `status` shows both. |
+
+## How it works
+
+The page and `dgctl.py` use the same interface: a WebSocket at `/ui/ws` on the server. The server pushes its whole state when anything changes (and small clock ticks), and accepts commands as `{"cmd": ..., "arg": {...}}`. `dgctl.py` connects, waits for the first state, sends your command, then reads updates until the state satisfies what the command should have caused, or the timeout passes. It does not drive the box itself; the server's engine does, so it behaves exactly as if you had used the page.
+
+The WebSocket client is about 100 lines of the standard library (RFC 6455: handshake check, masked frames, ping and pong, close, frames that arrive in pieces). The waveform list comes from `GET /data/waveforms.json`.
+
+## Tests
+
+```bash
+python3 scripts/test_dgctl.py
+```
+
+They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here.

@@ -1,0 +1,67 @@
+# web/
+
+The browser UI for the Coyote console. Today it runs against a fake backend so the design can be reviewed; the Rust server will embed and serve this folder.
+
+## Running it
+
+The Rust server serves this folder (embedded in the release binary; read from disk in a debug build, so edits show on reload). Open the address it prints.
+
+**The design preview** is the same page with fake data and no server: add `?mock` to the address (`http://<address>/?mock`). A bar at the bottom flips between the connection states and speeds up the clocks. It can also be served by any static file server, for example `python3 -m http.server --directory web`, then open it with `?mock`; the page must be served over HTTP because it loads `data/waveforms.json`.
+
+Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `index.html` | Page markup and the inline SVG icon sprite |
+| `css/app.css` | Tokens (light and dark), layout, components. Sits on top of Bootstrap. |
+| `js/app.js` | UI. Renders from a state object and sends commands. Knows nothing about the transport. |
+| `js/backend-ws.js` | The real backend: a WebSocket to the server at `/ui/ws`, with reconnecting and an offline banner |
+| `js/mock-backend.js` | The fake backend for the design preview (`?mock`). Not used otherwise. |
+| `js/waveform.js` | Decodes waveform frames and draws their intensity as SVG paths |
+| `data/waveforms.json` | The 24 built-in Coyote waveforms (see licensing note below) |
+| `mock/qr.svg` | A sample pairing QR code. The real server generates this per session. |
+
+## Backend contract
+
+`app.js` expects `window.Backend` with the calls below. Both `backend-ws.js` and `mock-backend.js` provide them. `send` returns `false` when there is no connection, so the page can say a command was not sent.
+
+- `subscribe(fn)`: `fn` gets `{t:'state', state}` on any change and `{t:'tick', clockRate, session, playlists:{A, B}, overrides:{A, B}}` as the clocks move.
+- **Clock values must be current.** Every message, `state` as well as `tick`, carries the clocks (`pos`, `elapsed`, `nextIn`) as of the moment it is sent, not as of the last tick. The page extrapolates from the moment it *receives* a message, so a stale value makes the scope jump (the mock did this until a `state` message sent between ticks carried clocks up to 250 ms old).
+- `send(cmd, arg)`: commands
+  - Per channel (`ch` is `'A'`, `'B'`, or omitted/`'AB'` for both): `play`, `pause`, `halt`, `next`, `prev`, `mode {mode: 'once' | 'loop' | 'shuffle'}`, `add {wf, dur, level}`, `clear`, `cancelOverride`.
+  - Per item (`ch` plus an item `id` or `index`): `jump`, `remove`, `move`, `update {dur?, level?}`.
+  - Base level (`ch`): `intensity {target}`, `bump {delta}`.
+  - Session: `sessionStart`, `sessionPause`, `sessionStop`, `sessionLength {length}` (seconds, `0` = until stopped).
+  - Saved library: `save {ch, name}`, `load {ch, name}`, `saveSession {name}`, `loadSession {name}`, `saveOverride {name, ...params}`, `deleteSaved {kind, name}`.
+  - `override {ch, delta, dur, wf, every, times}`: `delta` is the signed amount added to (+) or removed from (-) the channel's level for `dur` seconds. `every` and `times` are `0` for a one-off; `times: 0` with `every > 0` repeats until cancelled.
+  - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200) and `setPrefs {theme?, libDur?, ovForm?}`.
+  - `stopAll`: stops the session and playback, cancels overrides and sets both base levels to 0.
+
+State, in short:
+
+- `channels.A/.B`: `{base, level, target}`. `base` is what the person set, `level` what the box reports, `target` what the controller is steering toward (base plus the playing item's level, plus or minus an override's change).
+- `playlists.A/.B`: `{items, mode, status, index, cursor, order, nextOrder, pos, name, dirty, held}`. Items are `{id, wf, dur, level}`; the list they are in decides the channel, and `level` is relative to the channel's base. `order` is the play order for the current pass (item indexes) and `nextOrder` the next pass; `cursor` is the position in `order`. `name` is the saved playlist it came from, `dirty` means edited since, `held` means an override is running on that channel.
+- `session`: `{name, dirty, length, status: 'stopped' | 'running' | 'paused' | 'finished', elapsed}`.
+- `overrides.A/.B`: `null` or `{wf, delta, dur, every, times, runIndex, phase: 'active' | 'waiting', elapsed, nextIn}`.
+- `limits`: `{ceiling, hardware}`. `ceiling` is the max intensity (default 200, edited in Settings); `hardware` is the box's highest, 200.
+- `prefs`: `{theme: 'system' | 'light' | 'dark', libDur, ovForm}`, saved in `config.json` so they follow you across devices.
+- `config`: `{dir, library: {playlists, sessions, overrides}}`, where each library entry is `{name, slug}`. This mirrors the index `config.json` keeps of the saved files, and Settings lists it.
+- `saved`: `{playlists: [{name, mode, items:[{wf, dur, level}]}], sessions: [{name, length, A:{mode, items}, B:{mode, items}}], overrides: [{name, ch, delta, dur, wf, every, times}]}`. The mock keeps it in `localStorage`; the server will keep it as one JSON file per item in `~/.config/dg-lab-websocket/playlists/`, `sessions/` and `overrides/` (see `docs/RESEARCH.md`, section 6.10).
+
+## Vendored libraries
+
+Everything is local, so the page works with no internet access on the LAN.
+
+| Library | Version | License | Files |
+| --- | --- | --- | --- |
+| Bootstrap | 5.3.8 | MIT | `vendor/bootstrap/` |
+| jQuery | 3.7.1 | MIT | `vendor/jquery/` |
+| Bricolage Grotesque (variable, Latin) | 5.2.10 via Fontsource | SIL OFL 1.1 | `vendor/fonts/` |
+
+Source-map comments were stripped from the minified files so browsers do not request missing `.map` files.
+
+## Licensing note
+
+`data/waveforms.json` is derived from `dglab-kit` (GPL-3.0). It is included for personal, non-commercial use. See `docs/RESEARCH.md`, section 5.
