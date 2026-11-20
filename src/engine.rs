@@ -10,6 +10,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    ops::{Index, IndexMut},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -93,20 +94,21 @@ pub struct Pairing {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", content = "arg", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Command {
-    Play { ch: Option<ChSel> },
-    Pause { ch: Option<ChSel> },
-    Halt { ch: Option<ChSel> },
-    Next { ch: Option<ChSel> },
-    Prev { ch: Option<ChSel> },
-    Jump { ch: Ch, index: usize },
-    Mode { ch: Option<ChSel>, mode: Mode },
-    Add { ch: Option<ChSel>, wf: String, dur: u32, level: Option<i32> },
-    Remove { ch: Ch, id: String },
-    Move { ch: Ch, id: String, to: usize },
-    Update { ch: Ch, id: String, dur: Option<u32>, level: Option<i32> },
-    Clear { ch: Option<ChSel> },
-    Save { ch: Ch, name: String },
-    Load { ch: Ch, name: String },
+    // `bx` names a box by its key (`box-1`); left out it is the first box, and "all" is every box where that makes sense
+    Play { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Pause { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Halt { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Next { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Prev { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Jump { ch: Ch, index: usize, #[serde(rename = "box")] bx: Option<String> },
+    Mode { ch: Option<ChSel>, mode: Mode, #[serde(rename = "box")] bx: Option<String> },
+    Add { ch: Option<ChSel>, wf: String, dur: u32, level: Option<i32>, #[serde(rename = "box")] bx: Option<String> },
+    Remove { ch: Ch, id: String, #[serde(rename = "box")] bx: Option<String> },
+    Move { ch: Ch, id: String, to: usize, #[serde(rename = "box")] bx: Option<String> },
+    Update { ch: Ch, id: String, dur: Option<u32>, level: Option<i32>, #[serde(rename = "box")] bx: Option<String> },
+    Clear { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Save { ch: Ch, name: String, #[serde(rename = "box")] bx: Option<String> },
+    Load { ch: Ch, name: String, #[serde(rename = "box")] bx: Option<String> },
     SaveSession { name: String },
     LoadSession { name: String },
     SaveOverride { name: String, ch: Option<ChSel>, delta: i32, dur: u32, wf: String, every: Option<u32>, times: Option<u32> },
@@ -115,12 +117,15 @@ enum Command {
     SessionPause {},
     SessionStop {},
     SessionLength { length: u32 },
-    Override { ch: Option<ChSel>, delta: i32, dur: u32, wf: String, every: Option<u32>, times: Option<u32> },
-    CancelOverride { ch: Option<ChSel> },
-    Intensity { ch: Ch, target: u32 },
-    Bump { ch: Ch, delta: i32 },
+    Override { ch: Option<ChSel>, delta: i32, dur: u32, wf: String, every: Option<u32>, times: Option<u32>, #[serde(rename = "box")] bx: Option<String> },
+    CancelOverride { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
+    Intensity { ch: Ch, target: u32, #[serde(rename = "box")] bx: Option<String> },
+    Bump { ch: Ch, delta: i32, #[serde(rename = "box")] bx: Option<String> },
     StopAll {},
     SetCeiling { value: u32 },
+    /// Stops one box: its playlists and overrides, and its levels to 0. The others carry on.
+    StopBox { #[serde(rename = "box")] bx: String },
+    RenameBox { #[serde(rename = "box")] bx: String, name: String },
     SetPrefs { theme: Option<String>, lib_dur: Option<u32>, ov_form: Option<OvForm> },
     /// What one of the app's ten buttons does; no action clears it.
     SetButton { n: usize, action: Option<ButtonAction> },
@@ -408,7 +413,7 @@ impl Chan {
 }
 
 enum Pending {
-    Step(Ch),
+    Step(Lane),
     Devices,
     /// A ping to the app, and when it was sent.
     Ping(Instant),
@@ -456,6 +461,80 @@ struct Active {
     slot: String,
 }
 
+/// The kinds of box this program drives. They differ in the pulse frames they take (docs/RESEARCH.md, section 6.15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Coyote3,
+    Coyote2,
+}
+
+impl Kind {
+    fn from_type(t: &str) -> Option<Kind> {
+        match t {
+            protocol::COYOTE_3 => Some(Kind::Coyote3),
+            protocol::COYOTE_2 => Some(Kind::Coyote2),
+            _ => None,
+        }
+    }
+
+    fn type_name(self) -> &'static str {
+        match self {
+            Kind::Coyote3 => protocol::COYOTE_3,
+            Kind::Coyote2 => protocol::COYOTE_2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Coyote3 => "Coyote 3.0",
+            Kind::Coyote2 => "Coyote 2.0",
+        }
+    }
+}
+
+/// One box, as far as the engine is concerned. The first box exists from the start, holding the saved playlists, and
+/// takes the first box that connects; others are added as more connect. Boxes are never removed during a run, so an
+/// index into `Engine::boxes` stays valid.
+struct BoxInfo {
+    /// Stable name for commands and saved files: `box-1`, `box-2`, ...
+    key: String,
+    name: String,
+    kind: Kind,
+    /// Where the box is reached now, or None while it is not connected.
+    active: Option<Active>,
+    /// The slot IDs the app has given this box, newest last. Empty until the box first connects.
+    ids: Vec<String>,
+}
+
+/// One channel of one box: an index into `Engine::boxes`, and which of its two channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Lane {
+    b: usize,
+    ch: Ch,
+}
+
+/// A value kept for every channel of every box.
+struct Lanes<T>(Vec<[T; 2]>);
+
+impl<T> Lanes<T> {
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().flatten()
+    }
+}
+
+impl<T> Index<Lane> for Lanes<T> {
+    type Output = T;
+    fn index(&self, l: Lane) -> &T {
+        &self.0[l.b][l.ch.idx()]
+    }
+}
+
+impl<T> IndexMut<Lane> for Lanes<T> {
+    fn index_mut(&mut self, l: Lane) -> &mut T {
+        &mut self.0[l.b][l.ch.idx()]
+    }
+}
+
 // ---------- the engine ----------
 
 pub struct Engine {
@@ -469,14 +548,14 @@ pub struct Engine {
 
     controller_id: Option<String>,
     clients: Vec<Client>,
-    active: Option<Active>,
+    boxes: Vec<BoxInfo>,
     pending: HashMap<String, Pending>,
     next_req: u64,
     next_item: u64,
 
-    chans: [Chan; 2],
-    lists: [Playlist; 2],
-    ovs: [Option<Override>; 2],
+    chans: Lanes<Chan>,
+    lists: Lanes<Playlist>,
+    ovs: Lanes<Option<Override>>,
     session: Session,
 
     ping: PingStats,
@@ -518,13 +597,13 @@ impl Engine {
             pairing,
             controller_id: None,
             clients: Vec::new(),
-            active: None,
+            boxes: vec![BoxInfo { key: "box-1".into(), name: "Box 1".into(), kind: Kind::Coyote3, active: None, ids: Vec::new() }],
             pending: HashMap::new(),
             next_req: 0,
             next_item: 0,
-            chans: [Chan::default(), Chan::default()],
-            lists: [Playlist::new(), Playlist::new()],
-            ovs: [None, None],
+            chans: Lanes(vec![[Chan::default(), Chan::default()]]),
+            lists: Lanes(vec![[Playlist::new(), Playlist::new()]]),
+            ovs: Lanes(vec![[None, None]]),
             session: Session { name: None, dirty: false, length_s: workspace.session.length, status: SessStatus::Stopped, elapsed_ms: 0 },
             ping: PingStats::default(),
             press: None,
@@ -539,8 +618,30 @@ impl Engine {
             ws_dirty: false,
         };
         for (ch, w) in [(Ch::A, &workspace.a), (Ch::B, &workspace.b)] {
-            e.fill(ch, w.mode, &w.items);
-            e.lists[ch.idx()].name = w.name.clone();
+            let l = Lane { b: 0, ch };
+            e.fill(l, w.mode, &w.items);
+            e.lists[l].name = w.name.clone();
+        }
+        // boxes known from earlier runs: the first is the box that already holds the top-level playlists
+        for (i, wb) in workspace.boxes.iter().enumerate() {
+            let kind = Kind::from_type(&wb.kind).unwrap_or(Kind::Coyote3);
+            let b = if i == 0 { 0 } else { e.add_box(kind) };
+            let bx = &mut e.boxes[b];
+            bx.kind = kind;
+            bx.ids = wb.ids.clone();
+            if !wb.key.is_empty() {
+                bx.key = wb.key.clone();
+            }
+            if !wb.name.trim().is_empty() {
+                bx.name = wb.name.clone();
+            }
+            if i > 0 {
+                for (ch, w) in [(Ch::A, &wb.a), (Ch::B, &wb.b)] {
+                    let l = Lane { b, ch };
+                    e.fill(l, w.mode, &w.items);
+                    e.lists[l].name = w.name.clone();
+                }
+            }
         }
         e.session.name = workspace.session.name.clone();
         e.session.length_s = workspace.session.length.min(MAX_SESSION_SECS);
@@ -579,53 +680,90 @@ impl Engine {
 
     /// The highest level the app says a channel can have (`slotState.channelX.intensityMax`), if it says. A report of 0
     /// is taken as "not known yet", since a cap of 0 would make the channel unusable.
-    fn device_cap(&self, ch: Ch) -> Option<u32> {
-        let key = if ch == Ch::A { "channelA" } else { "channelB" };
-        let v = self.active_device()?.slot_state.get(key)?.get("intensityMax")?.as_u64()?;
+    fn device_cap(&self, l: Lane) -> Option<u32> {
+        let key = if l.ch == Ch::A { "channelA" } else { "channelB" };
+        let v = self.active_device(l.b)?.slot_state.get(key)?.get("intensityMax")?.as_u64()?;
         (v > 0).then(|| v.min(HARDWARE_MAX as u64) as u32)
     }
 
     /// The most a channel is ever asked for: the server's max intensity, or the app's own limit if that is lower.
-    fn cap(&self, ch: Ch) -> u32 {
-        self.max().min(self.device_cap(ch).unwrap_or(u32::MAX))
+    fn cap(&self, l: Lane) -> u32 {
+        self.max().min(self.device_cap(l).unwrap_or(u32::MAX))
     }
 
-    fn ready(&self) -> bool {
-        self.active.is_some()
+    /// Box `b` is connected.
+    fn ready(&self, b: usize) -> bool {
+        self.boxes[b].active.is_some()
+    }
+
+    fn any_ready(&self) -> bool {
+        self.boxes.iter().any(|x| x.active.is_some())
+    }
+
+    /// Every channel of every box.
+    fn lanes(&self) -> Vec<Lane> {
+        (0..self.boxes.len()).flat_map(|b| Ch::BOTH.map(|ch| Lane { b, ch })).collect()
+    }
+
+    /// The boxes a command names: left out, the first box; "all", every box.
+    fn boxes_for(&self, bx: &Option<String>) -> Vec<usize> {
+        match bx.as_deref() {
+            None => vec![0],
+            Some("all") => (0..self.boxes.len()).collect(),
+            Some(k) => match self.boxes.iter().position(|b| b.key == k) {
+                Some(i) => vec![i],
+                None => {
+                    warn!("ignoring a command for unknown box {k}");
+                    Vec::new()
+                }
+            },
+        }
+    }
+
+    fn lanes_for(&self, bx: &Option<String>, ch: Option<ChSel>) -> Vec<Lane> {
+        self.boxes_for(bx).into_iter().flat_map(|b| ChSel::channels(ch).into_iter().map(move |ch| Lane { b, ch })).collect()
+    }
+
+    fn lane_for(&self, bx: &Option<String>, ch: Ch) -> Option<Lane> {
+        self.boxes_for(bx).first().map(|&b| Lane { b, ch })
+    }
+
+    fn lane_name(&self, l: Lane) -> String {
+        if self.boxes.len() > 1 { format!("{} channel {}", self.boxes[l.b].name, l.ch.name()) } else { format!("channel {}", l.ch.name()) }
     }
 
     fn link(&self) -> &'static str {
         if self.controller_id.is_none() || self.clients.is_empty() {
             "waiting"
-        } else if self.active.is_none() {
+        } else if !self.any_ready() {
             "attached"
         } else {
             "ready"
         }
     }
 
-    fn clamp_level(&self, ch: Ch, v: i64) -> u32 {
-        v.clamp(0, self.cap(ch) as i64) as u32
+    fn clamp_level(&self, l: Lane, v: i64) -> u32 {
+        v.clamp(0, self.cap(l) as i64) as u32
     }
 
     /// What the channel outputs with no override: the base level plus the level of the item that is playing.
-    fn plain_target(&self, ch: Ch) -> u32 {
-        let p = &self.lists[ch.idx()];
+    fn plain_target(&self, l: Lane) -> u32 {
+        let p = &self.lists[l];
         let off = match p.cur() {
             Some(it) if p.status == PlStatus::Playing || p.held => it.level as i64,
             _ => 0,
         };
-        self.clamp_level(ch, self.chans[ch.idx()].base as i64 + off)
+        self.clamp_level(l, self.chans[l].base as i64 + off)
     }
 
     /// The level the controller steers the box toward. None while the app's own temporary change is in effect.
-    fn goal(&self, ch: Ch) -> Option<u32> {
-        match &self.ovs[ch.idx()] {
+    fn goal(&self, l: Lane) -> Option<u32> {
+        match &self.ovs[l] {
             Some(o) if o.phase == OvPhase::Active => match self.cfg.override_mode {
                 OverrideMode::Temp => None,
-                OverrideMode::Step => Some(self.clamp_level(ch, self.plain_target(ch) as i64 + o.applied as i64)),
+                OverrideMode::Step => Some(self.clamp_level(l, self.plain_target(l) as i64 + o.applied as i64)),
             },
-            _ => Some(self.plain_target(ch)),
+            _ => Some(self.plain_target(l)),
         }
     }
 
@@ -664,21 +802,29 @@ impl Engine {
         let _ = self.out.send(f);
     }
 
-    /// Sends `device.op` to the active box. Does nothing when there is none.
-    fn send_op(&mut self, data: Value, pending: Option<Pending>) {
-        if let Some(a) = self.active.clone() {
+    /// Sends `device.op` to box `b`. Does nothing when it is not connected.
+    fn send_op(&mut self, b: usize, data: Value, pending: Option<Pending>) {
+        if let Some(a) = self.boxes[b].active.clone() {
             self.send_to(&a.client, "device.op", Some(data), pending);
         }
     }
 
-    fn send_clear(&mut self, ch: Ch) {
-        if let Some(a) = self.active.clone() {
-            self.send_to(&a.client, "device.op.clear", Some(protocol::clear(&a.slot, ch)), None);
+    fn send_clear(&mut self, l: Lane) {
+        if let Some(a) = self.boxes[l.b].active.clone() {
+            self.send_to(&a.client, "device.op.clear", Some(protocol::clear(&a.slot, l.ch)), None);
         }
     }
 
-    fn slot(&self) -> Option<String> {
-        self.active.as_ref().map(|a| a.slot.clone())
+    fn slot(&self, b: usize) -> Option<String> {
+        self.boxes[b].active.as_ref().map(|a| a.slot.clone())
+    }
+
+    /// A `device.op` that plays `frames` on a channel, in the frame format that box takes.
+    fn pulse_op(&self, l: Lane, slot: &str, frames: &[String]) -> Value {
+        match self.boxes[l.b].kind {
+            Kind::Coyote3 => protocol::pulse(slot, l.ch, frames),
+            Kind::Coyote2 => protocol::pulse_v2(slot, l.ch, frames),
+        }
     }
 
     // ---------- clocks ----------
@@ -689,14 +835,14 @@ impl Engine {
         if dt == 0 {
             return;
         }
-        let ready = self.ready();
 
-        for ch in Ch::BOTH {
-            self.override_clock(ch, dt, now);
+        for l in self.lanes() {
+            self.override_clock(l, dt, now);
         }
 
-        for ch in Ch::BOTH {
-            let p = &mut self.lists[ch.idx()];
+        for l in self.lanes() {
+            let ready = self.ready(l.b);
+            let p = &mut self.lists[l];
             if !(ready && p.status == PlStatus::Playing && !p.held && !p.items.is_empty()) {
                 continue;
             }
@@ -734,9 +880,9 @@ impl Engine {
         if len > 0 {
             self.session.elapsed_ms = self.session.elapsed_ms.min(len);
         }
-        for ch in Ch::BOTH {
-            self.cancel_override(ch, false);
-            self.halt(ch);
+        for l in self.lanes() {
+            self.cancel_override(l, false);
+            self.halt(l);
         }
         self.dirty = true;
     }
@@ -744,30 +890,30 @@ impl Engine {
     // ---------- playlists on the box ----------
 
     /// Clears the channel's queue and returns the playlist to the start, stopped.
-    fn halt(&mut self, ch: Ch) {
-        let was_active = self.lists[ch.idx()].status != PlStatus::Stopped && !self.lists[ch.idx()].held;
-        if self.ready() && was_active {
-            self.send_clear(ch);
+    fn halt(&mut self, l: Lane) {
+        let was_active = self.lists[l].status != PlStatus::Stopped && !self.lists[l].held;
+        if self.ready(l.b) && was_active {
+            self.send_clear(l);
         }
-        self.lists[ch.idx()].restart();
+        self.lists[l].restart();
         self.dirty = true;
     }
 
     /// After something changed what is playing, drop the queued frames and send them again from the play cursor.
-    fn resync(&mut self, ch: Ch) {
-        let p = &self.lists[ch.idx()];
-        if self.ready() && p.status == PlStatus::Playing && !p.held {
-            self.send_clear(ch);
+    fn resync(&mut self, l: Lane) {
+        let p = &self.lists[l];
+        if self.ready(l.b) && p.status == PlStatus::Playing && !p.held {
+            self.send_clear(l);
         }
-        self.lists[ch.idx()].reset_send();
+        self.lists[l].reset_send();
     }
 
     /// Keeps about two seconds of frames queued ahead of each playing channel.
     fn top_up(&mut self) {
-        let Some(slot) = self.slot() else { return };
-        for ch in Ch::BOTH {
+        for l in self.lanes() {
+            let Some(slot) = self.slot(l.b) else { continue };
             loop {
-                let p = &mut self.lists[ch.idx()];
+                let p = &mut self.lists[l];
                 if p.status != PlStatus::Playing || p.held || p.items.is_empty() || p.send.exhausted || p.queued_ms >= LOOKAHEAD_MS {
                     break;
                 }
@@ -776,8 +922,8 @@ impl Engine {
                     break;
                 }
                 p.queued_ms += frames.len() as i64 * wave::FRAME_MS as i64;
-                let data = protocol::pulse(&slot, ch, &frames);
-                self.send_op(data, None);
+                let data = self.pulse_op(l, &slot, &frames);
+                self.send_op(l.b, data, None);
             }
         }
     }
@@ -789,10 +935,11 @@ impl Engine {
     /// One step at a time: after a step, nothing more is sent until the box's reported level has changed (it moved) or
     /// the app has answered and a moment has passed (it did not move, because it is capped), or the app never answered.
     fn steer_levels(&mut self, now: Instant) {
-        let Some(slot) = self.slot() else { return };
-        for ch in Ch::BOTH {
-            let Some(goal) = self.goal(ch) else { continue };
-            let c = &mut self.chans[ch.idx()];
+        for l in self.lanes() {
+            let Some(slot) = self.slot(l.b) else { continue };
+            let Some(goal) = self.goal(l) else { continue };
+            let name = self.lane_name(l);
+            let c = &mut self.chans[l];
             if !c.adopted {
                 continue;
             }
@@ -808,7 +955,7 @@ impl Engine {
                     c.inflight = None; // answered, and the level did not move: the box is holding it
                 } else if waited >= STEP_TIMEOUT {
                     // no answer at all: we cannot trust the level we know, so wait for a fresh report
-                    warn!("channel {} did not answer a level step", ch.name());
+                    warn!("{name} did not answer a level step");
                     c.inflight = None;
                     c.level = None;
                     continue;
@@ -826,7 +973,7 @@ impl Engine {
             }
             if c.attempts >= MAX_ATTEMPTS {
                 // the box (or its app) is holding the level below what we asked for: accept it and stop pushing
-                warn!("channel {} stays at {} instead of {}; treating that as the box's limit", ch.name(), level, goal);
+                warn!("{name} stays at {level} instead of {goal}; treating that as the box's limit");
                 c.limited = true;
                 self.dirty = true;
                 continue;
@@ -835,22 +982,23 @@ impl Engine {
             c.inflight = Some(now);
             c.answered = false;
             let delta = (goal as i32 - level as i32).clamp(-(HARDWARE_MAX as i32), HARDWARE_MAX as i32);
-            self.send_op(protocol::add_intensity(&slot, ch, delta), Some(Pending::Step(ch)));
+            self.send_op(l.b, protocol::add_intensity(&slot, l.ch, delta), Some(Pending::Step(l)));
         }
     }
 
     /// The box reported a level for a channel.
-    fn on_level(&mut self, ch: Ch, new: u32, _now: Instant) {
-        let max = self.cap(ch);
+    fn on_level(&mut self, l: Lane, new: u32, _now: Instant) {
+        let max = self.cap(l);
+        let name = self.lane_name(l);
         let plain_off = {
-            let p = &self.lists[ch.idx()];
+            let p = &self.lists[l];
             match p.cur() {
                 Some(it) if p.status == PlStatus::Playing || p.held => it.level as i64,
                 _ => 0,
             }
         };
-        let overriding = self.ovs[ch.idx()].as_ref().is_some_and(|o| o.phase == OvPhase::Active);
-        let c = &mut self.chans[ch.idx()];
+        let overriding = self.ovs[l].as_ref().is_some_and(|o| o.phase == OvPhase::Active);
+        let c = &mut self.chans[l];
         let old = c.level;
         c.level = Some(new);
         if old == Some(new) {
@@ -871,17 +1019,17 @@ impl Engine {
             // the wheel on the box, or the app, changed the level: adopt it so the page matches
             c.base = (new as i64 - plain_off).clamp(0, max as i64) as u32;
             c.goal_sent = Some(new);
-            info!("channel {} changed on the box to {}; base level is now {}", ch.name(), new, c.base);
+            info!("{name} changed on the box to {new}; base level is now {}", c.base);
         }
     }
 
     // ---------- overrides ----------
 
-    fn start_run(&mut self, ch: Ch) -> bool {
-        let Some(slot) = self.slot() else { return false };
-        let plain = self.plain_target(ch);
-        let cap = self.cap(ch);
-        let Some(o) = self.ovs[ch.idx()].as_mut() else { return false };
+    fn start_run(&mut self, l: Lane) -> bool {
+        let Some(slot) = self.slot(l.b) else { return false };
+        let plain = self.plain_target(l);
+        let cap = self.cap(l);
+        let Some(o) = self.ovs[l].as_mut() else { return false };
         let Some(w) = wave::get(&o.wf) else { return false };
         // never ask for more than the level can take: stay between 0 and the max
         let target = (plain as i64 + o.delta as i64).clamp(0, cap as i64);
@@ -893,55 +1041,55 @@ impl Engine {
         let frame_count = (dur_ms / wave::FRAME_MS) as usize;
         let frames: Vec<String> = (0..frame_count).map(|i| w.frame_at(i as u64 * wave::FRAME_MS).to_string()).collect();
 
-        let held_before = self.lists[ch.idx()].held;
+        let held_before = self.lists[l].held;
         if !held_before {
             // what was queued for the playlist is cleared; the override's frames take its place
-            self.send_clear(ch);
+            self.send_clear(l);
         }
-        self.lists[ch.idx()].held = true;
-        self.lists[ch.idx()].queued_ms = 0;
+        self.lists[l].held = true;
+        self.lists[l].queued_ms = 0;
         if delta_mode == OverrideMode::Temp && applied != 0 {
-            self.send_op(protocol::temp_intensity(&slot, ch, applied, dur_ms), None);
+            self.send_op(l.b, protocol::temp_intensity(&slot, l.ch, applied, dur_ms), None);
         }
         for chunk in frames.chunks(OVERRIDE_CHUNK_FRAMES) {
-            self.send_op(protocol::pulse(&slot, ch, chunk), None);
+            let data = self.pulse_op(l, &slot, chunk);
+            self.send_op(l.b, data, None);
         }
         self.dirty = true;
         true
     }
 
-    fn override_clock(&mut self, ch: Ch, dt: u64, _now: Instant) {
-        let i = ch.idx();
-        let Some(mut o) = self.ovs[i].take() else { return };
+    fn override_clock(&mut self, l: Lane, dt: u64, _now: Instant) {
+        let Some(mut o) = self.ovs[l].take() else { return };
         match o.phase {
             OvPhase::Active => {
                 o.elapsed_ms += dt;
                 if o.elapsed_ms < o.dur_ms {
-                    self.ovs[i] = Some(o);
+                    self.ovs[l] = Some(o);
                     return;
                 }
                 // the run is over: hand the channel back
-                self.lists[i].held = false;
-                if self.lists[i].status == PlStatus::Playing {
-                    self.lists[i].reset_send();
+                self.lists[l].held = false;
+                if self.lists[l].status == PlStatus::Playing {
+                    self.lists[l].reset_send();
                 }
                 self.dirty = true;
                 if o.every_ms > 0 && (o.times == 0 || o.run_index < o.times) {
                     o.phase = OvPhase::Waiting;
                     o.next_in_ms = o.every_ms.saturating_sub(o.dur_ms);
                     o.elapsed_ms = 0;
-                    self.ovs[i] = Some(o);
+                    self.ovs[l] = Some(o);
                 }
             }
             OvPhase::Waiting => {
                 if o.next_in_ms > dt {
                     o.next_in_ms -= dt;
-                    self.ovs[i] = Some(o);
+                    self.ovs[l] = Some(o);
                 } else {
                     o.run_index += 1;
-                    self.ovs[i] = Some(o);
-                    if !self.start_run(ch) {
-                        self.ovs[i] = None;
+                    self.ovs[l] = Some(o);
+                    if !self.start_run(l) {
+                        self.ovs[l] = None;
                     }
                 }
             }
@@ -949,83 +1097,133 @@ impl Engine {
     }
 
     /// Ends a channel's override. With `resume`, the playlist carries on if it was playing.
-    fn cancel_override(&mut self, ch: Ch, resume: bool) {
-        let i = ch.idx();
-        let Some(o) = self.ovs[i].take() else { return };
-        if o.phase == OvPhase::Active && self.ready() {
-            self.send_clear(ch); // drops the override's frames and the app's temporary change
+    fn cancel_override(&mut self, l: Lane, resume: bool) {
+        let Some(o) = self.ovs[l].take() else { return };
+        if o.phase == OvPhase::Active && self.ready(l.b) {
+            self.send_clear(l); // drops the override's frames and the app's temporary change
         }
-        self.lists[i].held = false;
-        if resume && self.lists[i].status == PlStatus::Playing {
-            self.lists[i].reset_send();
+        self.lists[l].held = false;
+        if resume && self.lists[l].status == PlStatus::Playing {
+            self.lists[l].reset_send();
         }
         self.dirty = true;
     }
 
     // ---------- link and device ----------
 
-    fn find_active(&self) -> Option<Active> {
+    /// Every box the apps expose that this program can drive and that is connected to its app over Bluetooth.
+    fn found_devices(&self) -> Vec<(Active, Kind)> {
+        let mut out = Vec::new();
         for c in &self.clients {
             for d in &c.devices {
-                if d.kind == protocol::COYOTE_3 && d.slot_state.get("hasDevice").and_then(Value::as_bool) == Some(true) {
-                    return Some(Active { client: c.id.clone(), slot: d.slot_id.clone() });
+                let Some(kind) = Kind::from_type(&d.kind) else { continue };
+                if d.slot_state.get("hasDevice").and_then(Value::as_bool) == Some(true) {
+                    out.push((Active { client: c.id.clone(), slot: d.slot_id.clone() }, kind));
                 }
             }
         }
-        None
+        out
     }
 
-    fn active_device(&self) -> Option<&Device> {
-        let a = self.active.as_ref()?;
+    fn active_device(&self, b: usize) -> Option<&Device> {
+        let a = self.boxes[b].active.as_ref()?;
         self.clients.iter().find(|c| c.id == a.client)?.devices.iter().find(|d| d.slot_id == a.slot)
     }
 
+    /// Adds a box that has never been seen before.
+    fn add_box(&mut self, kind: Kind) -> usize {
+        let n = self.boxes.len() + 1;
+        self.boxes.push(BoxInfo { key: format!("box-{n}"), name: format!("Box {n}"), kind, active: None, ids: Vec::new() });
+        self.chans.0.push([Chan::default(), Chan::default()]);
+        self.lists.0.push([Playlist::new(), Playlist::new()]);
+        self.ovs.0.push([None, None]);
+        self.boxes.len() - 1
+    }
+
+    /// Which box a device belongs to: the one the app has given this ID before, the first box if it has never connected
+    /// (it holds the saved playlists), the only known box if it is of this kind and not connected (the app has most
+    /// likely given it a new ID), and otherwise a new box.
+    fn box_for(&mut self, a: &Active, kind: Kind) -> usize {
+        let free = |x: &BoxInfo| x.active.is_none();
+        let i = if let Some(i) = self.boxes.iter().position(|x| x.ids.contains(&a.slot) && free(x)) {
+            i
+        } else if let Some(i) = self.boxes.iter().position(|x| x.ids.is_empty() && free(x)) {
+            i
+        } else if self.boxes.len() == 1 && free(&self.boxes[0]) && self.boxes[0].kind == kind {
+            0
+        } else {
+            self.add_box(kind)
+        };
+        let bx = &mut self.boxes[i];
+        bx.kind = kind;
+        if !bx.ids.contains(&a.slot) {
+            bx.ids.push(a.slot.clone());
+        }
+        i
+    }
+
     fn refresh_device(&mut self, now: Instant) {
-        let new_active = self.find_active();
-        if new_active != self.active {
-            if self.active.is_some() {
-                self.on_link_lost();
-            }
-            if let Some(a) = &new_active {
-                info!("box ready: client {} slot {}", a.client, a.slot);
-            }
-            self.active = new_active;
-            self.dirty = true;
-        }
-        let Some(dev) = self.active_device() else { return };
-        let levels: Vec<(Ch, u32)> = [(Ch::A, "intensityA"), (Ch::B, "intensityB")]
-            .into_iter()
-            .filter_map(|(ch, key)| dev.props.get(key).and_then(Value::as_u64).map(|v| (ch, v.min(HARDWARE_MAX as u64) as u32)))
-            .collect();
-        for (ch, v) in levels {
-            self.on_level(ch, v, now);
-        }
-        // the app's own limit for a channel can come down (it is set in the app), and the base cannot stay above it
-        for ch in Ch::BOTH {
-            let cap = self.cap(ch);
-            let c = &mut self.chans[ch.idx()];
-            if c.base > cap {
-                info!("channel {} is limited to {cap} by the app; its base level comes down from {}", ch.name(), c.base);
-                c.base = cap;
+        let found = self.found_devices();
+        // boxes that are no longer there
+        for b in 0..self.boxes.len() {
+            let Some(a) = self.boxes[b].active.clone() else { continue };
+            if !found.iter().any(|(f, _)| *f == a) {
+                self.on_link_lost(b);
+                self.boxes[b].active = None;
                 self.dirty = true;
+            }
+        }
+        // boxes that have appeared
+        for (a, kind) in found {
+            if self.boxes.iter().any(|x| x.active.as_ref() == Some(&a)) {
+                continue;
+            }
+            let b = self.box_for(&a, kind);
+            info!("{} ready: client {} slot {}", self.boxes[b].name, a.client, a.slot);
+            self.boxes[b].active = Some(a);
+            self.dirty = true;
+            self.ws_dirty = true; // the box, and the ID the app gave it, are remembered
+        }
+        for b in 0..self.boxes.len() {
+            let Some(dev) = self.active_device(b) else { continue };
+            let levels: Vec<(Ch, u32)> = [(Ch::A, "intensityA"), (Ch::B, "intensityB")]
+                .into_iter()
+                .filter_map(|(ch, key)| dev.props.get(key).and_then(Value::as_u64).map(|v| (ch, v.min(HARDWARE_MAX as u64) as u32)))
+                .collect();
+            for (ch, v) in levels {
+                self.on_level(Lane { b, ch }, v, now);
+            }
+            // the app's own limit for a channel can come down (it is set in the app), and the base cannot stay above it
+            for ch in Ch::BOTH {
+                let l = Lane { b, ch };
+                let cap = self.cap(l);
+                let name = self.lane_name(l);
+                let c = &mut self.chans[l];
+                if c.base > cap {
+                    info!("{name} is limited to {cap} by the app; its base level comes down from {}", c.base);
+                    c.base = cap;
+                    self.dirty = true;
+                }
             }
         }
     }
 
-    /// The box went away: nothing can be sent, so everything stops where it is.
-    fn on_link_lost(&mut self) {
-        warn!("box lost; stopping playback");
+    /// A box went away: nothing can be sent to it, so its playback stops where it is. The others carry on.
+    fn on_link_lost(&mut self, b: usize) {
+        warn!("{} lost; stopping its playback", self.boxes[b].name);
         for ch in Ch::BOTH {
-            self.ovs[ch.idx()] = None;
-            self.lists[ch.idx()].held = false;
-            self.lists[ch.idx()].restart();
-            self.chans[ch.idx()].reset_link();
+            let l = Lane { b, ch };
+            self.ovs[l] = None;
+            self.lists[l].held = false;
+            self.lists[l].restart();
+            self.chans[l].reset_link();
         }
-        if self.session.status != SessStatus::Stopped {
+        let others = (0..self.boxes.len()).any(|i| i != b && self.ready(i));
+        if !others && self.session.status != SessStatus::Stopped {
             self.session.status = SessStatus::Stopped;
             self.session.elapsed_ms = 0;
         }
-        self.pending.clear();
+        self.pending.retain(|_, p| !matches!(p, Pending::Step(l) if l.b == b));
         self.dirty = true;
     }
 
@@ -1081,8 +1279,8 @@ impl Engine {
             warn!("the app rejected request {id}: {e}");
         }
         match self.pending.remove(id) {
-            Some(Pending::Step(ch)) => {
-                let c = &mut self.chans[ch.idx()];
+            Some(Pending::Step(l)) => {
+                let c = &mut self.chans[l];
                 c.answered = true;
                 if err.is_some() {
                     c.inflight = None; // refused: nothing is coming
@@ -1155,7 +1353,7 @@ impl Engine {
         let action = usize::try_from(n).ok().and_then(|i| self.cfg.buttons.get(i).cloned()).flatten();
         let (text, ok) = match action {
             None => (format!("Phone button {n} pressed, with nothing assigned to it"), false),
-            Some(a) if a.needs_box() && !self.ready() => (format!("Phone button {n}: {} (not done: no box is connected)", a.describe()), false),
+            Some(a) if a.needs_box() && !self.any_ready() => (format!("Phone button {n}: {} (not done: no box is connected)", a.describe()), false),
             Some(a) => {
                 let done = self.run_button(&a, now);
                 (format!("Phone button {n}: {}{}", a.describe(), if done { "" } else { " (not done)" }), done)
@@ -1177,7 +1375,7 @@ impl Engine {
         let cmds: Vec<Value> = match action {
             ButtonAction::Stop => vec![json!({ "cmd": "stopAll", "arg": {} })],
             ButtonAction::Toggle { ch } => {
-                let playing = ChSel::channels(Some(*ch)).into_iter().any(|c| self.lists[c.idx()].status == PlStatus::Playing);
+                let playing = ChSel::channels(Some(*ch)).into_iter().any(|c| self.lists[Lane { b: 0, ch: c }].status == PlStatus::Playing);
                 vec![json!({ "cmd": if playing { "pause" } else { "play" }, "arg": { "ch": sel(*ch) } })]
             }
             ButtonAction::Next { ch } => vec![json!({ "cmd": "next", "arg": { "ch": sel(*ch) } })],
@@ -1186,7 +1384,7 @@ impl Engine {
             // a channel held by an override keeps its level until the override ends, so it is left out
             ButtonAction::Level { ch, delta } => ChSel::channels(Some(*ch))
                 .into_iter()
-                .filter(|c| self.ovs[c.idx()].is_none())
+                .filter(|c| self.ovs[Lane { b: 0, ch: *c }].is_none())
                 .map(|c| json!({ "cmd": "bump", "arg": { "ch": c.name(), "delta": delta } }))
                 .collect(),
             ButtonAction::Override { preset } => match self.library.overrides.iter().find(|o| o.name.eq_ignore_ascii_case(preset)) {
@@ -1279,60 +1477,63 @@ impl Engine {
         };
         debug!("command {cmd:?}");
         match cmd {
-            Command::Play { ch } => {
-                if self.ready() {
-                    for c in ChSel::channels(ch) {
-                        self.play(c);
+            Command::Play { ch, bx } => {
+                for l in self.lanes_for(&bx, ch) {
+                    if self.ready(l.b) {
+                        self.play(l);
                     }
                 }
             }
-            Command::Pause { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.pause(c)),
-            Command::Halt { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.halt(c)),
-            Command::Next { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.next(c)),
-            Command::Prev { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.prev(c)),
-            Command::Jump { ch, index } => {
-                let p = &mut self.lists[ch.idx()];
-                if self.active.is_some() && index < p.items.len() {
+            Command::Pause { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.pause(l)),
+            Command::Halt { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.halt(l)),
+            Command::Next { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.next(l)),
+            Command::Prev { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.prev(l)),
+            Command::Jump { ch, index, bx } => {
+                let Some(l) = self.lane_for(&bx, ch) else { return };
+                let ready = self.ready(l.b);
+                let p = &mut self.lists[l];
+                if ready && index < p.items.len() {
                     let id = p.items[index].id.clone();
                     p.rebuild(Some(id));
                     p.pos_ms = 0;
                     p.status = PlStatus::Playing;
-                    self.resync(ch);
+                    self.resync(l);
                 }
             }
-            Command::Mode { ch, mode } => {
-                for c in ChSel::channels(ch) {
-                    let p = &mut self.lists[c.idx()];
+            Command::Mode { ch, mode, bx } => {
+                for l in self.lanes_for(&bx, ch) {
+                    let p = &mut self.lists[l];
                     let keep = p.cur_id();
                     p.mode = mode;
                     p.rebuild(keep);
-                    self.resync(c);
+                    self.resync(l);
                 }
             }
-            Command::Add { ch, wf, dur, level } => {
+            Command::Add { ch, wf, dur, level, bx } => {
                 if wave::get(&wf).is_none() {
                     warn!("unknown waveform {wf}");
                     return;
                 }
                 let max = self.max() as i32;
-                for c in ChSel::channels(ch) {
+                for l in self.lanes_for(&bx, ch) {
                     let id = self.new_item_id();
                     let item = Item { id: id.clone(), wf: wf.clone(), dur: dur.clamp(MIN_ITEM_SECS, MAX_ITEM_SECS), level: level.unwrap_or(0).clamp(-max, max) };
-                    let p = &mut self.lists[c.idx()];
+                    let p = &mut self.lists[l];
                     let keep = p.cur_id().or(Some(id));
                     p.items.push(item);
                     p.rebuild(keep);
-                    self.resync(c);
+                    self.resync(l);
                 }
             }
-            Command::Remove { ch, id } => {
-                let p = &mut self.lists[ch.idx()];
+            Command::Remove { ch, id, bx } => {
+                let Some(l) = self.lane_for(&bx, ch) else { return };
+                let p = &mut self.lists[l];
                 let Some(i) = p.items.iter().position(|x| x.id == id) else { return };
                 let was_current = p.index() == i;
                 let mut keep = p.cur_id();
                 p.items.remove(i);
                 if p.items.is_empty() {
-                    self.halt(ch);
+                    self.halt(l);
                     return;
                 }
                 if was_current {
@@ -1340,20 +1541,22 @@ impl Engine {
                     keep = Some(p.items[i.min(p.items.len() - 1)].id.clone());
                 }
                 p.rebuild(keep);
-                self.resync(ch);
+                self.resync(l);
             }
-            Command::Move { ch, id, to } => {
-                let p = &mut self.lists[ch.idx()];
+            Command::Move { ch, id, to, bx } => {
+                let Some(l) = self.lane_for(&bx, ch) else { return };
+                let p = &mut self.lists[l];
                 let Some(from) = p.items.iter().position(|x| x.id == id) else { return };
                 let keep = p.cur_id();
                 let it = p.items.remove(from);
                 p.items.insert(to.min(p.items.len()), it);
                 p.rebuild(keep);
-                self.resync(ch);
+                self.resync(l);
             }
-            Command::Update { ch, id, dur, level } => {
+            Command::Update { ch, id, dur, level, bx } => {
+                let Some(l) = self.lane_for(&bx, ch) else { return };
                 let max = self.max() as i32;
-                let p = &mut self.lists[ch.idx()];
+                let p = &mut self.lists[l];
                 let cur = p.index();
                 let Some(i) = p.items.iter().position(|x| x.id == id) else { return };
                 let mut resync = false;
@@ -1368,18 +1571,26 @@ impl Engine {
                     p.items[i].level = l.clamp(-max, max);
                 }
                 if resync {
-                    self.resync(ch);
+                    self.resync(l);
                 }
             }
-            Command::Clear { ch } => {
-                for c in ChSel::channels(ch) {
-                    self.lists[c.idx()].items.clear();
-                    self.halt(c);
-                    self.lists[c.idx()].name = None;
+            Command::Clear { ch, bx } => {
+                for l in self.lanes_for(&bx, ch) {
+                    self.lists[l].items.clear();
+                    self.halt(l);
+                    self.lists[l].name = None;
                 }
             }
-            Command::Save { ch, name } => self.save_playlist(ch, &name),
-            Command::Load { ch, name } => self.load_playlist(ch, &name),
+            Command::Save { ch, name, bx } => {
+                if let Some(l) = self.lane_for(&bx, ch) {
+                    self.save_playlist(l, &name);
+                }
+            }
+            Command::Load { ch, name, bx } => {
+                if let Some(l) = self.lane_for(&bx, ch) {
+                    self.load_playlist(l, &name);
+                }
+            }
             Command::SaveSession { name } => self.save_session(&name),
             Command::LoadSession { name } => self.load_session(&name),
             Command::SaveOverride { name, ch, delta, dur, wf, every, times } => {
@@ -1427,16 +1638,19 @@ impl Engine {
                 self.session.length_s = length.min(MAX_SESSION_SECS);
                 self.ws_dirty = true;
             }
-            Command::Override { ch, delta, dur, wf, every, times } => {
-                if !self.ready() || wave::get(&wf).is_none() {
+            Command::Override { ch, delta, dur, wf, every, times, bx } => {
+                if wave::get(&wf).is_none() {
                     return;
                 }
                 let max = self.max() as i32;
                 let dur_s = dur.clamp(1, MAX_OVERRIDE_SECS) as u64;
                 let every_s = every.filter(|&e| e > 0).map_or(0, |e| (e as u64).clamp(dur_s + 1, 3600));
-                for c in ChSel::channels(ch) {
-                    self.cancel_override(c, false);
-                    self.ovs[c.idx()] = Some(Override {
+                for l in self.lanes_for(&bx, ch) {
+                    if !self.ready(l.b) {
+                        continue;
+                    }
+                    self.cancel_override(l, false);
+                    self.ovs[l] = Some(Override {
                         wf: wf.clone(),
                         delta: delta.clamp(-max, max),
                         dur_ms: dur_s * 1000,
@@ -1448,25 +1662,48 @@ impl Engine {
                         next_in_ms: 0,
                         applied: 0,
                     });
-                    if !self.start_run(c) {
-                        self.ovs[c.idx()] = None;
+                    if !self.start_run(l) {
+                        self.ovs[l] = None;
                     }
                 }
             }
-            Command::CancelOverride { ch } => ChSel::channels(ch).into_iter().for_each(|c| self.cancel_override(c, true)),
-            Command::Intensity { ch, target } => {
-                if self.ready() && self.ovs[ch.idx()].is_none() {
-                    self.chans[ch.idx()].base = target.min(self.cap(ch));
+            Command::CancelOverride { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.cancel_override(l, true)),
+            Command::Intensity { ch, target, bx } => {
+                if let Some(l) = self.lane_for(&bx, ch)
+                    && self.ready(l.b)
+                    && self.ovs[l].is_none()
+                {
+                    self.chans[l].base = target.min(self.cap(l));
                 }
             }
-            Command::Bump { ch, delta } => {
-                if self.ready() && self.ovs[ch.idx()].is_none() {
-                    let cap = self.cap(ch);
-                    let c = &mut self.chans[ch.idx()];
+            Command::Bump { ch, delta, bx } => {
+                if let Some(l) = self.lane_for(&bx, ch)
+                    && self.ready(l.b)
+                    && self.ovs[l].is_none()
+                {
+                    let cap = self.cap(l);
+                    let c = &mut self.chans[l];
                     c.base = (c.base as i64 + delta as i64).clamp(0, cap as i64) as u32;
                 }
             }
             Command::StopAll {} => self.stop_all(),
+            Command::StopBox { bx } => {
+                if let Some(i) = self.boxes.iter().position(|b| b.key == bx) {
+                    self.stop_box(i);
+                } else {
+                    warn!("ignoring a stop for unknown box {bx}");
+                }
+            }
+            Command::RenameBox { bx, name } => {
+                let name: String = name.trim().chars().take(24).collect();
+                match self.boxes.iter_mut().find(|b| b.key == bx) {
+                    Some(b) if !name.is_empty() => {
+                        b.name = name;
+                        self.ws_dirty = true;
+                    }
+                    _ => warn!("ignoring a rename of {bx}"),
+                }
+            }
             Command::SetCeiling { value } => self.set_ceiling(value),
             Command::SetPrefs { theme, lib_dur, ov_form } => {
                 if let Some(t) = theme.filter(|t| matches!(t.as_str(), "system" | "light" | "dark")) {
@@ -1493,8 +1730,8 @@ impl Engine {
         let _ = now;
     }
 
-    fn play(&mut self, ch: Ch) {
-        let p = &mut self.lists[ch.idx()];
+    fn play(&mut self, l: Lane) {
+        let p = &mut self.lists[l];
         if p.items.is_empty() {
             return;
         }
@@ -1504,33 +1741,33 @@ impl Engine {
         }
     }
 
-    fn pause(&mut self, ch: Ch) {
-        let p = &mut self.lists[ch.idx()];
+    fn pause(&mut self, l: Lane) {
+        let p = &mut self.lists[l];
         if p.status != PlStatus::Playing {
             return;
         }
         p.status = PlStatus::Paused;
         let held = p.held;
         p.queued_ms = 0;
-        if self.ready() && !held {
-            self.send_clear(ch);
+        if self.ready(l.b) && !held {
+            self.send_clear(l);
         }
     }
 
-    fn next(&mut self, ch: Ch) {
-        let p = &mut self.lists[ch.idx()];
+    fn next(&mut self, l: Lane) {
+        let p = &mut self.lists[l];
         if p.items.is_empty() {
             return;
         }
         if !p.advance() {
-            self.halt(ch);
+            self.halt(l);
             return;
         }
-        self.resync(ch);
+        self.resync(l);
     }
 
-    fn prev(&mut self, ch: Ch) {
-        let p = &mut self.lists[ch.idx()];
+    fn prev(&mut self, l: Lane) {
+        let p = &mut self.lists[l];
         if p.items.is_empty() {
             return;
         }
@@ -1544,31 +1781,43 @@ impl Engine {
             p.cursor -= 1;
             p.pos_ms = 0;
         }
-        self.resync(ch);
+        self.resync(l);
     }
 
     fn stop_all(&mut self) {
         info!("stop all");
         self.session.status = SessStatus::Stopped;
         self.session.elapsed_ms = 0;
-        let slot = self.slot();
+        for l in self.lanes() {
+            self.stop_lane(l);
+        }
+    }
+
+    /// Stops one box. The session carries on if another box is still playing, and ends by itself if none is.
+    fn stop_box(&mut self, b: usize) {
+        info!("stop {}", self.boxes[b].name);
         for ch in Ch::BOTH {
-            self.ovs[ch.idx()] = None;
-            self.lists[ch.idx()].held = false;
-            self.lists[ch.idx()].restart();
-            self.chans[ch.idx()].base = 0;
-            if let Some(slot) = &slot {
-                self.send_clear(ch);
-                self.send_op(protocol::set_zero(slot, ch), Some(Pending::Step(ch)));
-                // keep checking that the box really is at 0, but wait for its report before sending any step
-                let (last, c) = (self.last, &mut self.chans[ch.idx()]);
-                c.goal_sent = Some(0);
-                c.reached = false;
-                c.attempts = 0;
-                c.limited = false;
-                c.inflight = Some(last);
-                c.answered = false;
-            }
+            self.stop_lane(Lane { b, ch });
+        }
+    }
+
+    /// Clears a channel's queue, cancels its override, and sets its level to 0.
+    fn stop_lane(&mut self, l: Lane) {
+        self.ovs[l] = None;
+        self.lists[l].held = false;
+        self.lists[l].restart();
+        self.chans[l].base = 0;
+        if let Some(slot) = self.slot(l.b) {
+            self.send_clear(l);
+            self.send_op(l.b, protocol::set_zero(&slot, l.ch), Some(Pending::Step(l)));
+            // keep checking that the box really is at 0, but wait for its report before sending any step
+            let (last, c) = (self.last, &mut self.chans[l]);
+            c.goal_sent = Some(0);
+            c.reached = false;
+            c.attempts = 0;
+            c.limited = false;
+            c.inflight = Some(last);
+            c.answered = false;
         }
     }
 
@@ -1576,10 +1825,10 @@ impl Engine {
         let v = value.clamp(1, HARDWARE_MAX);
         self.cfg.max_intensity = v;
         self.saved.max_intensity = v; // changed in the page, so this one is meant to be kept
-        for ch in Ch::BOTH {
-            let c = &mut self.chans[ch.idx()];
+        for l in self.lanes() {
+            let c = &mut self.chans[l];
             c.base = c.base.min(v);
-            for it in &mut self.lists[ch.idx()].items {
+            for it in &mut self.lists[l].items {
                 it.level = it.level.clamp(-(v as i32), v as i32);
             }
         }
@@ -1590,21 +1839,23 @@ impl Engine {
     // ---------- sessions ----------
 
     fn session_start(&mut self) {
-        if !self.ready() || self.lists.iter().all(|p| p.items.is_empty()) {
+        if !self.any_ready() || self.lists.iter().all(|p| p.items.is_empty()) {
             return;
         }
         match self.session.status {
             SessStatus::Stopped | SessStatus::Finished => {
                 self.session.elapsed_ms = 0;
-                for ch in Ch::BOTH {
-                    self.halt(ch);
-                    self.play(ch);
+                for l in self.lanes() {
+                    self.halt(l);
+                    if self.ready(l.b) {
+                        self.play(l);
+                    }
                 }
             }
             _ => {
-                for ch in Ch::BOTH {
-                    if self.lists[ch.idx()].status == PlStatus::Paused {
-                        self.play(ch);
+                for l in self.lanes() {
+                    if self.lists[l].status == PlStatus::Paused {
+                        self.play(l);
                     }
                 }
             }
@@ -1617,26 +1868,26 @@ impl Engine {
             return;
         }
         self.session.status = SessStatus::Paused;
-        for ch in Ch::BOTH {
-            self.pause(ch);
+        for l in self.lanes() {
+            self.pause(l);
         }
     }
 
     fn session_stop(&mut self) {
         self.session.status = SessStatus::Stopped;
         self.session.elapsed_ms = 0;
-        for ch in Ch::BOTH {
-            self.halt(ch);
+        for l in self.lanes() {
+            self.halt(l);
         }
     }
 
     // ---------- saved library ----------
 
-    fn entries(&self, ch: Ch) -> Vec<crate::model::SavedEntry> {
-        self.lists[ch.idx()].items.iter().map(|i| crate::model::SavedEntry { wf: i.wf.clone(), dur: i.dur, level: i.level }).collect()
+    fn entries(&self, l: Lane) -> Vec<crate::model::SavedEntry> {
+        self.lists[l].items.iter().map(|i| crate::model::SavedEntry { wf: i.wf.clone(), dur: i.dur, level: i.level }).collect()
     }
 
-    fn fill(&mut self, ch: Ch, mode: Mode, entries: &[crate::model::SavedEntry]) {
+    fn fill(&mut self, l: Lane, mode: Mode, entries: &[crate::model::SavedEntry]) {
         let max = HARDWARE_MAX as i32;
         let items: Vec<Item> = entries
             .iter()
@@ -1646,28 +1897,28 @@ impl Engine {
                 Item { id: format!("i{}", self.next_item), wf: e.wf.clone(), dur: e.dur.clamp(MIN_ITEM_SECS, MAX_ITEM_SECS), level: e.level.clamp(-max, max) }
             })
             .collect();
-        let p = &mut self.lists[ch.idx()];
+        let p = &mut self.lists[l];
         p.items = items;
         p.mode = mode;
         p.restart();
     }
 
-    fn save_playlist(&mut self, ch: Ch, name: &str) {
+    fn save_playlist(&mut self, l: Lane, name: &str) {
         let name: String = name.trim().chars().take(40).collect();
-        if name.is_empty() || self.lists[ch.idx()].items.is_empty() {
+        if name.is_empty() || self.lists[l].items.is_empty() {
             return;
         }
-        let item = SavedPlaylist { version: 1, name: name.clone(), mode: self.lists[ch.idx()].mode, items: self.entries(ch) };
+        let item = SavedPlaylist { version: 1, name: name.clone(), mode: self.lists[l].mode, items: self.entries(l) };
         log_err(self.library.playlists.upsert(item), "saving the playlist");
-        self.lists[ch.idx()].name = Some(name);
+        self.lists[l].name = Some(name);
         self.persist_config();
     }
 
-    fn load_playlist(&mut self, ch: Ch, name: &str) {
+    fn load_playlist(&mut self, l: Lane, name: &str) {
         let Some(s) = self.library.playlists.find(name).cloned() else { return };
-        self.halt(ch);
-        self.fill(ch, s.mode, &s.items);
-        self.lists[ch.idx()].name = Some(s.name); // loading never starts output
+        self.halt(l);
+        self.fill(l, s.mode, &s.items);
+        self.lists[l].name = Some(s.name); // loading never starts output
     }
 
     fn save_session(&mut self, name: &str) {
@@ -1675,7 +1926,7 @@ impl Engine {
         if name.is_empty() || self.lists.iter().all(|p| p.items.is_empty()) {
             return;
         }
-        let ch = |c: Ch| SavedChannel { mode: self.lists[c.idx()].mode, items: self.entries(c) };
+        let ch = |c: Ch| SavedChannel { mode: self.lists[Lane { b: 0, ch: c }].mode, items: self.entries(Lane { b: 0, ch: c }) };
         let item = SavedSession { version: 1, name: name.clone(), length: self.session.length_s, a: ch(Ch::A), b: ch(Ch::B) };
         log_err(self.library.sessions.upsert(item), "saving the session");
         self.session.name = Some(name);
@@ -1684,13 +1935,14 @@ impl Engine {
 
     fn load_session(&mut self, name: &str) {
         let Some(s) = self.library.sessions.find(name).cloned() else { return };
-        for ch in Ch::BOTH {
-            self.cancel_override(ch, false);
+        for l in self.lanes() {
+            self.cancel_override(l, false);
         }
         self.session_stop();
         for (ch, data) in [(Ch::A, &s.a), (Ch::B, &s.b)] {
-            self.fill(ch, data.mode, &data.items);
-            self.lists[ch.idx()].name = None;
+            let l = Lane { b: 0, ch };
+            self.fill(l, data.mode, &data.items);
+            self.lists[l].name = None;
         }
         self.session.length_s = s.length.min(MAX_SESSION_SECS);
         self.session.name = Some(s.name);
@@ -1706,12 +1958,26 @@ impl Engine {
     }
 
     fn workspace(&self) -> Workspace {
-        let ch = |c: Ch| crate::store::WsChannel { mode: self.lists[c.idx()].mode, items: self.entries(c), name: self.lists[c.idx()].name.clone() };
+        let ch = |l: Lane| crate::store::WsChannel { mode: self.lists[l].mode, items: self.entries(l), name: self.lists[l].name.clone() };
+        let boxes = (0..self.boxes.len())
+            .map(|b| {
+                let bx = &self.boxes[b];
+                crate::store::WsBox {
+                    key: bx.key.clone(),
+                    name: bx.name.clone(),
+                    kind: bx.kind.type_name().into(),
+                    ids: bx.ids.clone(),
+                    a: ch(Lane { b, ch: Ch::A }),
+                    b: ch(Lane { b, ch: Ch::B }),
+                }
+            })
+            .collect();
         Workspace {
             version: 1,
-            a: ch(Ch::A),
-            b: ch(Ch::B),
+            a: ch(Lane { b: 0, ch: Ch::A }),
+            b: ch(Lane { b: 0, ch: Ch::B }),
             session: crate::store::WsSession { length: self.session.length_s, name: self.session.name.clone() },
+            boxes,
         }
     }
 
@@ -1724,9 +1990,9 @@ impl Engine {
 
     /// Recomputes which saved playlists and the saved session have been edited since they were loaded or saved.
     fn refresh_dirty(&mut self) {
-        for ch in Ch::BOTH {
-            let (mode, entries) = (self.lists[ch.idx()].mode, self.entries(ch));
-            let p = &mut self.lists[ch.idx()];
+        for l in self.lanes() {
+            let (mode, entries) = (self.lists[l].mode, self.entries(l));
+            let p = &mut self.lists[l];
             match p.name.clone().and_then(|n| self.library.playlists.find(&n).cloned()) {
                 Some(s) => p.dirty = s.mode != mode || s.items != entries,
                 None => {
@@ -1735,7 +2001,7 @@ impl Engine {
                 }
             }
         }
-        let snap = |c: Ch, s: &Engine| SavedChannel { mode: s.lists[c.idx()].mode, items: s.entries(c) };
+        let snap = |c: Ch, s: &Engine| SavedChannel { mode: s.lists[Lane { b: 0, ch: c }].mode, items: s.entries(Lane { b: 0, ch: c }) };
         let (a, b) = (snap(Ch::A, self), snap(Ch::B, self));
         match self.session.name.clone().and_then(|n| self.library.sessions.find(&n).cloned()) {
             Some(s) => self.session.dirty = s.length != self.session.length_s || s.a != a || s.b != b,
@@ -1771,8 +2037,8 @@ impl Engine {
 
     // ---------- what the page sees ----------
 
-    fn playlist_json(&self, ch: Ch) -> Value {
-        let p = &self.lists[ch.idx()];
+    fn playlist_json(&self, l: Lane) -> Value {
+        let p = &self.lists[l];
         json!({
             "name": p.name, "dirty": p.dirty, "held": p.held, "mode": p.mode,
             "status": p.status, "index": p.index(), "cursor": p.cursor,
@@ -1783,8 +2049,8 @@ impl Engine {
         })
     }
 
-    fn override_json(&self, ch: Ch) -> Value {
-        match &self.ovs[ch.idx()] {
+    fn override_json(&self, l: Lane) -> Value {
+        match &self.ovs[l] {
             None => Value::Null,
             Some(o) => json!({
                 "wf": o.wf, "delta": o.delta, "dur": o.dur_ms / 1000,
@@ -1811,24 +2077,10 @@ impl Engine {
     }
 
     pub fn state_json(&self) -> Value {
-        let dev = self.active_device();
-        let chan = |ch: Ch| {
-            let c = &self.chans[ch.idx()];
-            json!({
-                "cap": self.cap(ch),
-                "limit": self.limit_json(ch),
-                "base": c.base, "level": c.level.unwrap_or(0), "target": self.goal(ch).unwrap_or_else(|| c.level.unwrap_or(0)),
-                "circuit": dev.and_then(|d| d.props.get(if ch == Ch::A { "channelAStatus" } else { "channelBStatus" })).and_then(Value::as_u64),
-            })
-        };
-        let device = json!({
-            "name": dev.map_or("Coyote 3.0", |d| d.name.as_str()),
-            "slotId": self.active.as_ref().map_or("", |a| a.slot.as_str()),
-            // the app sends 0 for a battery it has not read, along with zeros for the version and label
-            "battery": dev.and_then(|d| d.props.get("power")).filter(|p| p.as_u64() != Some(0)).cloned().unwrap_or(Value::Null),
-        });
         let tid = self.controller_id.clone().unwrap_or_default();
         let url = if tid.is_empty() { String::new() } else { format!("{}?tid={}", self.pairing.ws_base, tid) };
+        // the top-level device, channels, playlists and overrides are the first box's, which is all a page that knows
+        // of one box needs; `boxes` has them for every box
         json!({
             "t": "state",
             "state": {
@@ -1838,31 +2090,71 @@ impl Engine {
                 "app": { "clientId": self.clients.first().map_or("", |c| c.id.as_str()), "ping": self.ping_json() },
                 "buttons": self.cfg.buttons,
                 "phone": { "press": self.press.as_ref().map(|p| json!({ "seq": p.seq, "button": p.button, "text": p.text, "ok": p.ok })) },
-                "device": device,
+                "device": self.device_json(0),
                 "limits": { "ceiling": self.max(), "hardware": HARDWARE_MAX },
                 "prefs": self.cfg.prefs,
-                "channels": { "A": chan(Ch::A), "B": chan(Ch::B) },
+                "channels": self.both(0, |l| self.chan_json(l)),
+                "boxes": (0..self.boxes.len()).map(|b| self.box_json(b)).collect::<Vec<_>>(),
                 "saved": self.saved_json(),
                 "session": self.session_json(),
-                "playlists": { "A": self.playlist_json(Ch::A), "B": self.playlist_json(Ch::B) },
-                "overrides": { "A": self.override_json(Ch::A), "B": self.override_json(Ch::B) },
+                "playlists": self.both(0, |l| self.playlist_json(l)),
+                "overrides": self.both(0, |l| self.override_json(l)),
                 "config": { "dir": self.dir_display(), "library": self.library.index() },
             }
         })
     }
 
     /// What the app says about a channel's limits and state, or null if it has not said.
-    fn limit_json(&self, ch: Ch) -> Value {
-        let key = if ch == Ch::A { "channelA" } else { "channelB" };
-        let Some(c) = self.active_device().and_then(|d| d.slot_state.get(key)).filter(|c| c.as_object().is_some_and(|o| !o.is_empty())) else { return Value::Null };
+    fn limit_json(&self, l: Lane) -> Value {
+        let key = if l.ch == Ch::A { "channelA" } else { "channelB" };
+        let Some(c) = self.active_device(l.b).and_then(|d| d.slot_state.get(key)).filter(|c| c.as_object().is_some_and(|o| !o.is_empty())) else { return Value::Null };
         json!({
-            "cap": self.device_cap(ch),
+            "cap": self.device_cap(l),
             "absolute": c.pointer("/comfortLimit/absoluteMax"),
             "comfort": c.pointer("/comfortLimit/comfortMax"),
             "muted": c.get("isMuted").and_then(Value::as_bool).unwrap_or(false),
             "overheat": c.pointer("/comfortLimit/overheat").and_then(Value::as_bool).unwrap_or(false),
             "overheatPercent": c.pointer("/comfortLimit/overheatPercent"),
             "warmUp": c.get("warmUpScale"),
+        })
+    }
+
+    fn chan_json(&self, l: Lane) -> Value {
+        let c = &self.chans[l];
+        let dev = self.active_device(l.b);
+        json!({
+            "cap": self.cap(l),
+            "limit": self.limit_json(l),
+            "base": c.base, "level": c.level.unwrap_or(0), "target": self.goal(l).unwrap_or_else(|| c.level.unwrap_or(0)),
+            "circuit": dev.and_then(|d| d.props.get(if l.ch == Ch::A { "channelAStatus" } else { "channelBStatus" })).and_then(Value::as_u64),
+        })
+    }
+
+    fn device_json(&self, b: usize) -> Value {
+        let dev = self.active_device(b);
+        json!({
+            "name": dev.map_or(self.boxes[b].kind.label(), |d| d.name.as_str()),
+            "slotId": self.boxes[b].active.as_ref().map_or("", |a| a.slot.as_str()),
+            // the app sends 0 for a battery it has not read, along with zeros for the version and label
+            "battery": dev.and_then(|d| d.props.get("power")).filter(|p| p.as_u64() != Some(0)).cloned().unwrap_or(Value::Null),
+        })
+    }
+
+    /// Something for each of a box's two channels, as `{ "A": ..., "B": ... }`.
+    fn both(&self, b: usize, f: impl Fn(Lane) -> Value) -> Value {
+        json!({ "A": f(Lane { b, ch: Ch::A }), "B": f(Lane { b, ch: Ch::B }) })
+    }
+
+    /// Everything the page shows about one box.
+    fn box_json(&self, b: usize) -> Value {
+        let bx = &self.boxes[b];
+        json!({
+            "key": bx.key, "name": bx.name, "type": bx.kind.type_name(), "label": bx.kind.label(),
+            "connected": bx.active.is_some(), "app": bx.active.as_ref().map(|a| a.client.as_str()), "ids": bx.ids,
+            "device": self.device_json(b),
+            "channels": self.both(b, |l| self.chan_json(l)),
+            "playlists": self.both(b, |l| self.playlist_json(l)),
+            "overrides": self.both(b, |l| self.override_json(l)),
         })
     }
 
@@ -1882,19 +2174,23 @@ impl Engine {
     }
 
     pub fn tick_json(&self) -> Value {
-        let pl = |ch: Ch| {
-            let p = &self.lists[ch.idx()];
+        let pl = |l: Lane| {
+            let p = &self.lists[l];
             json!({
                 "index": p.index(), "cursor": p.cursor, "order": p.passes.first().cloned().unwrap_or_default(),
                 "nextOrder": if p.mode == Mode::Once { Vec::new() } else { p.passes.get(1).cloned().unwrap_or_default() },
                 "pos": p.pos_ms as f64 / 1000.0, "status": p.status,
             })
         };
+        let boxes: Vec<Value> = (0..self.boxes.len())
+            .map(|b| json!({ "key": self.boxes[b].key, "playlists": self.both(b, pl), "overrides": self.both(b, |l| self.override_json(l)) }))
+            .collect();
         json!({
             "t": "tick", "clockRate": 1,
             "session": { "status": self.session.status.name(), "elapsed": self.session.elapsed_ms as f64 / 1000.0 },
-            "playlists": { "A": pl(Ch::A), "B": pl(Ch::B) },
-            "overrides": { "A": self.override_json(Ch::A), "B": self.override_json(Ch::B) },
+            "playlists": self.both(0, pl),
+            "overrides": self.both(0, |l| self.override_json(l)),
+            "boxes": boxes,
         })
     }
 
@@ -1910,7 +2206,7 @@ impl Engine {
 
     /// Total length of a channel's playlist, for tests and diagnostics.
     pub fn playlist_total_ms(&self, ch: Ch) -> u64 {
-        self.lists[ch.idx()].total_ms()
+        self.lists[Lane { b: 0, ch }].total_ms()
     }
 }
 
@@ -1957,3 +2253,7 @@ pub fn spawn(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<EngineMsg>) -> 
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "engine_multibox_tests.rs"]
+mod multibox_tests;

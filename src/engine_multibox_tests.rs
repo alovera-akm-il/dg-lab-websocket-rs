@@ -1,0 +1,429 @@
+//! Tests with more than one box: independent playback, the 2.0's own frames, a box dropping, and Stop reaching them all.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::store::Library;
+
+/// A simulated box behind an app.
+struct Dev {
+    app: &'static str,
+    slot: &'static str,
+    kind: &'static str,
+    levels: [u32; 2],
+    present: bool,
+    /// The cap the app reports for each channel, if any.
+    caps: [Option<u32>; 2],
+}
+
+struct Multi {
+    e: Engine,
+    out: mpsc::UnboundedReceiver<Value>,
+    now: Instant,
+    devs: Vec<Dev>,
+    /// Every request the engine sent: (app, method, data).
+    log: Vec<(String, String, Value)>,
+}
+
+impl Multi {
+    fn new(devs: Vec<Dev>) -> Self {
+        let dir = ConfigDir { path: std::env::temp_dir().join(format!("dgl-multi-{}-{}", std::process::id(), rand::random::<u32>())) };
+        dir.ensure().unwrap();
+        Self::build(devs, dir, &Workspace::default())
+    }
+
+    fn build(devs: Vec<Dev>, dir: ConfigDir, ws: &Workspace) -> Self {
+        let saved = dir.load_config();
+        let cfg = saved.clone();
+        let (library, _) = Library::load(&dir, &cfg.library);
+        let (out_tx, out) = mpsc::unbounded_channel();
+        let now = Instant::now();
+        let (e, _h, _rx) = Engine::new(cfg, saved, dir, library, ws, Pairing::default(), out_tx, now);
+        Multi { e, out, now, devs, log: Vec::new() }
+    }
+
+    /// The same program started again with what the first one saved.
+    fn restarted(mut self) -> Self {
+        self.e.shutdown();
+        let dir = self.e.dir.clone();
+        let ws = crate::store::load_workspace(&dir);
+        let devs = std::mem::take(&mut self.devs);
+        let devs = devs.into_iter().map(|d| Dev { levels: [0, 0], ..d }).collect();
+        Self::build(devs, dir, &ws)
+    }
+
+    /// A 3.0 and a 2.0 behind one app, both connected over Bluetooth.
+    fn pair() -> Self {
+        let mut m = Self::new(vec![
+            Dev { app: "app1", slot: "slot-a", kind: "COYOTE_030", levels: [10, 10], present: true, caps: [None, None] },
+            Dev { app: "app1", slot: "slot-b", kind: "COYOTE_020", levels: [5, 5], present: true, caps: [Some(120), Some(120)] },
+        ]);
+        m.connect();
+        m
+    }
+
+    fn device(&self, i: usize) -> Value {
+        let d = &self.devs[i];
+        let ch = |c: usize| match d.caps[c] {
+            Some(cap) => json!({ "intensityMax": cap, "comfortLimit": { "absoluteMax": cap, "comfortMax": cap / 2 } }),
+            None => json!({}),
+        };
+        json!({ "slotId": d.slot, "name": "COYOTE", "type": d.kind,
+                "props": { "intensityA": d.levels[0], "intensityB": d.levels[1], "power": 70 },
+                "slotState": { "hasDevice": d.present, "channelA": ch(0), "channelB": ch(1) } })
+    }
+
+    fn net(&mut self, ev: NetEvent) {
+        self.e.handle(EngineMsg::Net(ev), self.now);
+    }
+
+    fn event(&mut self, app: &str, ev: Value) {
+        self.net(NetEvent::Data { client: app.into(), data: ev });
+        self.pump();
+    }
+
+    /// Every app attaches and announces its boxes.
+    fn connect(&mut self) {
+        self.net(NetEvent::Hello("ctrl0001".into()));
+        let mut apps: Vec<&'static str> = self.devs.iter().map(|d| d.app).collect();
+        apps.dedup();
+        for app in apps {
+            self.net(NetEvent::Attached(app.into()));
+            self.pump();
+        }
+    }
+
+    fn set_present(&mut self, slot: &str, present: bool) {
+        let i = self.devs.iter().position(|d| d.slot == slot).unwrap();
+        self.devs[i].present = present;
+        let app = self.devs[i].app;
+        self.event(app, json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": slot, "slotState": { "hasDevice": present } }] }));
+    }
+
+    fn ui(&mut self, cmd: &str, arg: Value) {
+        self.e.handle(EngineMsg::Ui(json!({ "cmd": cmd, "arg": arg })), self.now);
+        self.pump();
+    }
+
+    fn pump(&mut self) {
+        loop {
+            let mut frames = Vec::new();
+            while let Ok(f) = self.out.try_recv() {
+                frames.push(f);
+            }
+            if frames.is_empty() {
+                return;
+            }
+            for f in frames {
+                let app = f["clientId"].as_str().unwrap_or("").to_string();
+                let data = f["data"].clone();
+                let (m, d, id) = (data["m"].as_str().unwrap_or("").to_string(), data["data"].clone(), data["reqId"].as_str().unwrap_or("").to_string());
+                self.log.push((app.clone(), m.clone(), d.clone()));
+                match m.as_str() {
+                    "ping" => self.net(NetEvent::Data { client: app, data: json!({ "t": "resp", "reqId": id, "result": 1 }) }),
+                    "devices.get" => {
+                        let list: Vec<Value> = (0..self.devs.len()).filter(|&i| self.devs[i].app == app).map(|i| self.device(i)).collect();
+                        self.net(NetEvent::Data { client: app, data: json!({ "t": "resp", "reqId": id, "result": { "devices": list } }) });
+                    }
+                    "device.op" => {
+                        let Some(i) = self.devs.iter().position(|x| Some(x.slot) == d["s"].as_str()) else { continue };
+                        let ch = d["c"].as_u64().unwrap_or(0) as usize;
+                        let cap = self.devs[i].caps[ch].unwrap_or(200) as i64;
+                        let new = match d["t"].as_u64() {
+                            Some(3) => Some((self.devs[i].levels[ch] as i64 + d["v"].as_i64().unwrap()).clamp(0, cap) as u32),
+                            Some(7) => Some(0),
+                            _ => None,
+                        };
+                        if let Some(n) = new {
+                            self.devs[i].levels[ch] = n;
+                            self.net(NetEvent::Data { client: app.clone(), data: json!({ "t": "resp", "reqId": id, "result": { "reason": "completed" } }) });
+                            let (slot, l) = (self.devs[i].slot, self.devs[i].levels);
+                            self.net(NetEvent::Data { client: app, data: json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": slot, "props": { "intensityA": l[0], "intensityB": l[1] } }] }) });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms / 100 {
+            self.now += Duration::from_millis(100);
+            self.e.tick(self.now);
+            self.pump();
+        }
+    }
+
+    fn state(&self) -> Value {
+        self.e.state_json()["state"].clone()
+    }
+
+    /// The `device.op` requests of one action sent to one box and channel.
+    fn ops(&self, slot: &str, t: u64, ch: u64) -> Vec<Value> {
+        self.log.iter().filter(|(_, m, d)| m == "device.op" && d["s"] == slot && d["t"] == t && d["c"] == ch).map(|(_, _, d)| d.clone()).collect()
+    }
+
+    fn frames(&self, slot: &str, ch: u64) -> Vec<String> {
+        self.ops(slot, 0, ch).iter().flat_map(|d| d["v"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string())).collect()
+    }
+
+    fn clears(&self, slot: &str, ch: u64) -> usize {
+        self.log.iter().filter(|(_, m, d)| m == "device.op.clear" && d["s"] == slot && d["c"] == ch).count()
+    }
+
+    fn add(&mut self, bx: &str, ch: &str, wf: &str, dur: u32) {
+        self.ui("add", json!({ "box": bx, "ch": ch, "wf": wf, "dur": dur }));
+    }
+}
+
+fn tidy(m: &Multi) -> Vec<String> {
+    m.state()["boxes"].as_array().unwrap().iter().map(|b| b["key"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn two_boxes_connected_are_two_boxes() {
+    let m = Multi::pair();
+    assert_eq!(m.state()["link"], "ready");
+    assert_eq!(tidy(&m), ["box-1", "box-2"]);
+    let b = &m.state()["boxes"];
+    assert_eq!((b[0]["type"].as_str(), b[0]["connected"].as_bool()), (Some("COYOTE_030"), Some(true)));
+    assert_eq!((b[1]["type"].as_str(), b[1]["label"].as_str()), (Some("COYOTE_020"), Some("Coyote 2.0")));
+    assert_eq!(b[1]["name"], "Box 2");
+    // the top level still describes the first box, for a page that knows of one
+    assert_eq!(m.state()["device"]["slotId"], "slot-a");
+    assert_eq!(m.state()["channels"]["A"]["base"], 10);
+}
+
+#[test]
+fn each_box_takes_the_frames_it_understands() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 30);
+    m.add("box-2", "A", "TIDE", 30);
+    m.ui("play", json!({ "box": "all", "ch": "A" }));
+    m.run(2000);
+    let (f3, f2) = (m.frames("slot-a", 0), m.frames("slot-b", 0));
+    assert!(!f3.is_empty() && !f2.is_empty());
+    assert!(f3.iter().all(|f| f.len() == 16), "a 3.0 takes eight bytes per 100 ms");
+    assert!(f2.iter().all(|f| f.len() == 6), "a 2.0 takes three");
+    assert_eq!(f2, crate::pulse2::convert(&f3[..f2.len()]).to_vec(), "the 2.0 plays the same waveform, converted");
+    assert!(m.ops("slot-a", 0, 0).iter().all(|d| d.get("ver").is_none()));
+    assert!(m.ops("slot-b", 0, 0).iter().all(|d| d["ver"] == 2));
+    assert!(m.frames("slot-a", 1).is_empty() && m.frames("slot-b", 1).is_empty(), "channel B of neither box was asked to play");
+}
+
+#[test]
+fn a_command_names_its_box_and_defaults_to_the_first() {
+    let mut m = Multi::pair();
+    m.add("box-2", "A", "BUBBLE", 30);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 0);
+    m.ui("add", json!({ "ch": "A", "wf": "TIDE", "dur": 30 })); // no box named
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(m.state()["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "the top level is the first box");
+    m.add("box-9", "A", "TIDE", 30); // no such box
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "nothing was added anywhere");
+}
+
+#[test]
+fn pausing_one_box_leaves_the_other_playing() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "TIDE", 60);
+    m.ui("play", json!({ "box": "all", "ch": "A" }));
+    m.run(1000);
+    m.ui("pause", json!({ "box": "box-2", "ch": "A" }));
+    let (a_before, b_before) = (m.frames("slot-a", 0).len(), m.frames("slot-b", 0).len());
+    assert_eq!(m.clears("slot-b", 0), 1);
+    assert_eq!(m.clears("slot-a", 0), 0);
+    m.run(5000);
+    assert!(m.frames("slot-a", 0).len() > a_before, "box 1 keeps queueing frames");
+    assert_eq!(m.frames("slot-b", 0).len(), b_before, "box 2 is paused");
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["status"], "paused");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["status"], "playing");
+}
+
+#[test]
+fn a_box_that_drops_stops_alone() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "TIDE", 60);
+    m.ui("sessionStart", json!({}));
+    m.run(2000);
+    assert_eq!(m.state()["session"]["status"], "running");
+    m.set_present("slot-b", false);
+    assert_eq!(m.state()["link"], "ready", "one box is still there");
+    assert_eq!(m.state()["boxes"][1]["connected"], false);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["status"], "stopped");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["status"], "playing");
+    assert_eq!(m.state()["session"]["status"], "running", "the others carry on");
+    let sent = m.frames("slot-b", 0).len();
+    m.run(3000);
+    assert_eq!(m.frames("slot-b", 0).len(), sent, "nothing more goes to the box that dropped");
+    m.set_present("slot-b", true);
+    assert_eq!(m.state()["boxes"][1]["connected"], true, "it comes back as the same box");
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "with its playlist");
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["status"], "stopped", "and does not restart by itself");
+}
+
+#[test]
+fn the_session_ends_when_the_last_box_goes() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.ui("sessionStart", json!({}));
+    m.run(1000);
+    m.set_present("slot-a", false);
+    assert_eq!(m.state()["session"]["status"], "running", "box 2 is still connected");
+    m.set_present("slot-b", false);
+    assert_eq!(m.state()["session"]["status"], "stopped");
+    assert_eq!(m.state()["link"], "attached");
+}
+
+#[test]
+fn stop_reaches_every_box() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "B", "TIDE", 60);
+    m.ui("play", json!({ "box": "all" }));
+    m.run(1000);
+    m.ui("stopAll", json!({}));
+    for slot in ["slot-a", "slot-b"] {
+        for ch in 0..2 {
+            assert!(!m.ops(slot, 7, ch).is_empty(), "{slot} channel {ch} was set to 0");
+        }
+    }
+    m.run(3000);
+    let s = m.state();
+    for b in s["boxes"].as_array().unwrap() {
+        assert_eq!((b["channels"]["A"]["base"].as_u64(), b["channels"]["B"]["base"].as_u64()), (Some(0), Some(0)));
+        assert_eq!((b["playlists"]["A"]["status"].as_str(), b["playlists"]["B"]["status"].as_str()), (Some("stopped"), Some("stopped")));
+    }
+}
+
+#[test]
+fn levels_and_limits_belong_to_each_box() {
+    let mut m = Multi::pair();
+    assert_eq!(m.state()["boxes"][0]["channels"]["A"]["cap"], 200);
+    assert_eq!(m.state()["boxes"][1]["channels"]["A"]["cap"], 120, "the 2.0's app limit");
+    m.ui("intensity", json!({ "box": "box-2", "ch": "A", "target": 150 }));
+    assert_eq!(m.state()["boxes"][1]["channels"]["A"]["base"], 120, "held to the box's own limit");
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 150 }));
+    assert_eq!(m.state()["boxes"][0]["channels"]["A"]["base"], 150);
+    m.run(2000);
+    assert_eq!(m.devs[0].levels[0], 150, "the steps went to box 1");
+    assert_eq!(m.devs[1].levels[0], 120, "and to box 2, which is capped");
+}
+
+#[test]
+fn an_override_goes_to_the_boxes_named() {
+    let mut m = Multi::pair();
+    m.ui("override", json!({ "box": "box-2", "ch": "AB", "delta": 10, "dur": 5, "wf": "SHADE" }));
+    assert!(!m.frames("slot-b", 0).is_empty() && !m.frames("slot-b", 1).is_empty());
+    assert!(m.frames("slot-a", 0).is_empty(), "box 1 was not named");
+    assert!(m.ops("slot-b", 0, 0).iter().all(|d| d["ver"] == 2), "the 2.0's override frames are converted too");
+    assert!(m.state()["boxes"][1]["overrides"]["A"].is_object());
+    assert!(m.state()["boxes"][0]["overrides"]["A"].is_null());
+}
+
+#[test]
+fn the_only_box_returning_under_a_new_id_keeps_its_playlists() {
+    let mut m = Multi::new(vec![Dev { app: "app1", slot: "slot-a", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] }]);
+    m.connect();
+    m.add("box-1", "A", "TIDE", 30);
+    m.set_present("slot-a", false);
+    // the same box, announced again by the app under another ID
+    m.devs[0].slot = "slot-z";
+    m.devs[0].present = true;
+    m.event("app1", json!({ "t": "ev", "ev": "devices.snapshot", "devices": [m.device(0)] }));
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 1, "one box, not two");
+    assert_eq!(m.state()["boxes"][0]["connected"], true);
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(m.state()["boxes"][0]["ids"], json!(["slot-a", "slot-z"]));
+}
+
+#[test]
+fn a_second_box_under_a_new_id_is_a_new_box() {
+    let mut m = Multi::pair();
+    m.set_present("slot-b", false);
+    m.devs[1].slot = "slot-q";
+    m.devs[1].present = true;
+    m.event("app1", json!({ "t": "ev", "ev": "devices.snapshot", "devices": [m.device(0), m.device(1)] }));
+    // with two boxes known, a new ID is not guessed to be the missing one
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 3);
+    assert_eq!(m.state()["boxes"][1]["connected"], false);
+    assert_eq!(m.state()["boxes"][2]["connected"], true);
+}
+
+#[test]
+fn boxes_on_two_phones_each_answer_to_their_own_app() {
+    let mut m = Multi::new(vec![
+        Dev { app: "app1", slot: "slot-a", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] },
+        Dev { app: "app2", slot: "slot-b", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] },
+    ]);
+    m.connect();
+    m.add("box-1", "A", "TIDE", 30);
+    m.add("box-2", "A", "TIDE", 30);
+    m.ui("play", json!({ "box": "all", "ch": "A" }));
+    m.run(1000);
+    let to = |app: &str, slot: &str| m.log.iter().any(|(a, mth, d)| a == app && mth == "device.op" && d["s"] == slot);
+    assert!(to("app1", "slot-a") && to("app2", "slot-b"));
+    assert!(!to("app1", "slot-b") && !to("app2", "slot-a"), "a box is only ever addressed through its own app");
+}
+
+#[test]
+fn stopping_one_box_leaves_the_other_playing() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "TIDE", 60);
+    m.ui("sessionStart", json!({}));
+    m.run(1000);
+    m.ui("stopBox", json!({ "box": "box-2" }));
+    assert!(!m.ops("slot-b", 7, 0).is_empty() && !m.ops("slot-b", 7, 1).is_empty(), "box 2 was set to 0");
+    assert!(m.ops("slot-a", 7, 0).is_empty(), "box 1 was not touched");
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["status"], "stopped");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["status"], "playing");
+    assert_eq!(m.state()["session"]["status"], "running");
+    m.ui("stopBox", json!({ "box": "box-1" }));
+    m.run(500);
+    assert_eq!(m.state()["session"]["status"], "finished", "the session ends when nothing is left playing");
+    m.ui("stopBox", json!({ "box": "box-9" })); // unknown: ignored
+}
+
+#[test]
+fn a_box_can_be_renamed_and_the_name_is_kept() {
+    let mut m = Multi::pair();
+    m.ui("renameBox", json!({ "box": "box-2", "name": "  Left leg  " }));
+    assert_eq!(m.state()["boxes"][1]["name"], "Left leg");
+    m.ui("renameBox", json!({ "box": "box-2", "name": "   " }));
+    assert_eq!(m.state()["boxes"][1]["name"], "Left leg", "an empty name is ignored");
+    let m = m.restarted();
+    assert_eq!(m.state()["boxes"][1]["name"], "Left leg");
+}
+
+#[test]
+fn boxes_and_their_playlists_survive_a_restart_and_find_their_ids_again() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 30);
+    m.add("box-2", "B", "BUBBLE", 45);
+    let mut m = m.restarted();
+    // before anything connects: both boxes are known, not connected, and hold their playlists
+    assert_eq!(tidy(&m), ["box-1", "box-2"]);
+    assert_eq!(m.state()["boxes"][1]["type"], "COYOTE_020");
+    assert_eq!(m.state()["boxes"][1]["connected"], false);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["B"]["items"][0]["wf"], "BUBBLE");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"][0]["wf"], "TIDE");
+    assert_eq!(m.state()["link"], "waiting");
+    // the apps announce them in the other order, and each still finds its own box
+    m.devs.reverse();
+    m.connect();
+    let s = m.state();
+    assert_eq!(s["boxes"].as_array().unwrap().len(), 2, "no third box appeared");
+    assert_eq!(s["boxes"][0]["device"]["slotId"], "slot-a");
+    assert_eq!(s["boxes"][1]["device"]["slotId"], "slot-b");
+    assert_eq!((s["boxes"][0]["connected"].as_bool(), s["boxes"][1]["connected"].as_bool()), (Some(true), Some(true)));
+}

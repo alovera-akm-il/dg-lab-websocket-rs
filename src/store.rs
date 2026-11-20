@@ -267,6 +267,21 @@ impl Default for WsSession {
     }
 }
 
+/// A box the program has known: its key and name, what it is, the IDs the app has given it, and its playlists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WsBox {
+    pub key: String,
+    pub name: String,
+    /// `COYOTE_030` or `COYOTE_020`.
+    pub kind: String,
+    pub ids: Vec<String>,
+    #[serde(rename = "A")]
+    pub a: WsChannel,
+    #[serde(rename = "B")]
+    pub b: WsChannel,
+}
+
 /// Playlists and session settings as they were left. Never anything that is running, and never a level.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -277,6 +292,8 @@ pub struct Workspace {
     #[serde(rename = "B")]
     pub b: WsChannel,
     pub session: WsSession,
+    /// Every box known, the first included (its playlists are also the top-level `A` and `B`, which older versions read).
+    pub boxes: Vec<WsBox>,
 }
 
 pub fn load_workspace(dir: &ConfigDir) -> Workspace {

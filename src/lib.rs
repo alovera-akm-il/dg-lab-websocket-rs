@@ -10,6 +10,7 @@ pub mod logging;
 pub mod model;
 pub mod net;
 pub mod protocol;
+pub mod pulse2;
 pub mod qr;
 pub mod relay;
 pub mod sim;

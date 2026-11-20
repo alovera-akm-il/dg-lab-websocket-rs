@@ -11,8 +11,9 @@ pub const ACT_ADD_INTENSITY: u8 = 3;
 pub const ACT_TEMP_INTENSITY: u8 = 4;
 pub const ACT_SET_INTENSITY: u8 = 7;
 
-/// The device type this program drives.
+/// The device types this program drives.
 pub const COYOTE_3: &str = "COYOTE_030";
+pub const COYOTE_2: &str = "COYOTE_020";
 
 /// A request frame: `{ t: "req", reqId, m, data }`.
 pub fn request(req_id: &str, method: &str, data: Option<Value>) -> Value {
@@ -37,6 +38,16 @@ pub fn pulse(slot: &str, ch: Ch, frames: &[String]) -> Value {
     let mut m = op(slot, ch, ACT_PULSE);
     m.insert("d".into(), (frames.len() as u64 * 100).into());
     m.insert("v".into(), json!(frames));
+    Value::Object(m)
+}
+
+/// Raw pulse frames for a Coyote 2.0: the same task as [`pulse`], with `ver: 2` and the 3.0 frames converted
+/// ([`crate::pulse2`]). The task still ends after `frames.len() * 100` ms.
+pub fn pulse_v2(slot: &str, ch: Ch, frames: &[String]) -> Value {
+    let mut m = op(slot, ch, ACT_PULSE);
+    m.insert("d".into(), (frames.len() as u64 * 100).into());
+    m.insert("ver".into(), 2.into());
+    m.insert("v".into(), json!(crate::pulse2::convert(frames)));
     Value::Object(m)
 }
 
@@ -94,6 +105,14 @@ mod tests {
         let v = pulse("slot-0", Ch::B, &frames);
         assert_eq!((v["s"].as_str(), v["t"].as_u64(), v["c"].as_u64(), v["d"].as_u64()), (Some("slot-0"), Some(0), Some(1), Some(1000)));
         assert_eq!(v["v"].as_array().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn a_2_0_task_says_so_and_carries_three_byte_frames() {
+        let frames = vec!["0A0A0A0A14141414".to_string(); 3];
+        let v = pulse_v2("slot-0", Ch::A, &frames);
+        assert_eq!((v["t"].as_u64(), v["ver"].as_u64(), v["d"].as_u64()), (Some(0), Some(2), Some(300)));
+        assert_eq!(v["v"], json!(["210102", "210102", "210102"]));
     }
 
     #[test]

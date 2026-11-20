@@ -1,4 +1,5 @@
-//! A simulated DG-LAB app with a Coyote 3.0 behind it, for testing without the box.
+//! A simulated DG-LAB app with a Coyote 3.0 (or 2.0) behind it, for testing without the box. Run several, each with its
+//! own slot ID, to stand in for several phones and boxes.
 //!
 //! It speaks the app side of the V4 protocol: it announces its device when it is attached, applies level steps (with a
 //! soft limit of its own), plays queued pulse frames at one per 100 ms, and answers requests the way the real app does:
@@ -16,10 +17,15 @@ use serde_json::{Value, json};
 use tokio::time;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+/// The slot ID a simulated box announces unless it is given another.
 pub const SLOT: &str = "slot-0";
 
 #[derive(Debug)]
 pub struct SimState {
+    /// The ID the app gives the box.
+    pub slot: String,
+    /// `COYOTE_030` or `COYOTE_020`: a 2.0 takes three-byte frames marked `ver: 2`, and reports no circuit status.
+    pub kind: &'static str,
     /// Each channel's own level.
     pub level: [u32; 2],
     /// The temporary change in effect, added to the level.
@@ -47,7 +53,7 @@ pub struct SimState {
 
 impl SimState {
     pub fn new() -> Self {
-        Self { level: [0, 0], temp: [0, 0], soft: [200, 200], battery: 82, caps: [None, None], circuit_override: [None, None], taps: Vec::new(), log: Vec::new(), played: [Vec::new(), Vec::new()], queued: [0, 0], clears: [0, 0], attached: false, bad_frames: 0 }
+        Self { slot: SLOT.into(), kind: "COYOTE_030", level: [0, 0], temp: [0, 0], soft: [200, 200], battery: 82, caps: [None, None], circuit_override: [None, None], taps: Vec::new(), log: Vec::new(), played: [Vec::new(), Vec::new()], queued: [0, 0], clears: [0, 0], attached: false, bad_frames: 0 }
     }
 
     /// What the box is actually outputting for a channel.
@@ -63,6 +69,17 @@ impl SimState {
     /// How many `device.op` requests of this action type were received for a channel.
     pub fn count_ops(&self, action: u64, ch: u64) -> usize {
         self.log.iter().filter(|(m, d)| m == "device.op" && d["t"] == action && d["c"] == ch).count()
+    }
+}
+
+impl SimState {
+    /// A box with another ID, and optionally another kind.
+    pub fn with_box(slot: &str, kind: &'static str) -> Self {
+        Self { slot: slot.into(), kind, ..Self::new() }
+    }
+
+    pub fn is_v2(&self) -> bool {
+        self.kind == "COYOTE_020"
     }
 }
 
@@ -91,10 +108,25 @@ pub fn frame_is_valid(f: &str) -> bool {
     b[..4].iter().all(|&x| (10..=240).contains(&x)) && b[4..].iter().all(|&x| x <= 100)
 }
 
+/// A frame a 2.0 accepts: 6 hex characters, the 24-bit word of X (0 to 31), Y (0 to 1023) and Z (0 to 31), lowest byte first.
+pub fn frame_is_valid_v2(f: &str) -> bool {
+    if f.len() != 6 || !f.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let b: Vec<u32> = (0..3).map(|i| u32::from_str_radix(&f[i * 2..i * 2 + 2], 16).unwrap_or(0)).collect();
+    let w = b[0] | b[1] << 8 | b[2] << 16;
+    w >> 20 == 0 // the four top bits are reserved; X, Y and Z fill the rest and cannot be out of range
+}
+
 fn device(s: &SimState) -> Value {
+    let mut props = json!({ "power": s.battery, "intensityA": s.output(0), "intensityB": s.output(1), "connectState": "connected" });
+    if !s.is_v2() {
+        props["channelAStatus"] = s.circuit(0).into();
+        props["channelBStatus"] = s.circuit(1).into();
+    }
     json!({
-        "id": 0, "slotId": SLOT, "name": "Coyote 3.0", "type": "COYOTE_030",
-        "props": { "power": s.battery, "intensityA": s.output(0), "intensityB": s.output(1), "connectState": "connected", "channelAStatus": s.circuit(0), "channelBStatus": s.circuit(1) },
+        "id": 0, "slotId": s.slot, "name": if s.is_v2() { "Coyote 2.0" } else { "Coyote 3.0" }, "type": s.kind,
+        "props": props,
         "slotState": { "hasDevice": true, "markLight": "yellow", "channelA": channel_state(s, 0), "channelB": channel_state(s, 1) },
     })
 }
@@ -147,6 +179,7 @@ pub async fn run(url: String, shared: Arc<Mutex<SimState>>, verbose: bool) -> an
             },
             _ = tick.tick() => {
                 let mut s = shared.lock().unwrap();
+                let slot = s.slot.clone();
                 for ch in 0..2 {
                     // one frame per tick, like the box
                     if let Some(task) = tasks[ch].front_mut() {
@@ -156,7 +189,7 @@ pub async fn run(url: String, shared: Arc<Mutex<SimState>>, verbose: bool) -> an
                         if task.frames.is_empty() {
                             let id = task.req_id.clone();
                             tasks[ch].pop_front();
-                            send.push(wrap(json!({ "t": "resp", "reqId": id, "result": { "type": 0, "reason": "completed", "slotId": SLOT, "channel": ch } })));
+                            send.push(wrap(json!({ "t": "resp", "reqId": id, "result": { "type": 0, "reason": "completed", "slotId": slot, "channel": ch } })));
                         }
                     }
                     s.queued[ch] = tasks[ch].iter().map(|t| t.frames.len()).sum();
@@ -166,7 +199,7 @@ pub async fn run(url: String, shared: Arc<Mutex<SimState>>, verbose: bool) -> an
                             let id = t.req_id.clone();
                             temps[ch] = None;
                             s.temp[ch] = 0;
-                            send.push(wrap(json!({ "t": "resp", "reqId": id, "result": { "type": 4, "reason": "completed", "slotId": SLOT, "channel": ch } })));
+                            send.push(wrap(json!({ "t": "resp", "reqId": id, "result": { "type": 4, "reason": "completed", "slotId": slot, "channel": ch } })));
                         }
                     }
                 }
@@ -180,8 +213,12 @@ pub async fn run(url: String, shared: Arc<Mutex<SimState>>, verbose: bool) -> an
                     last_out = out;
                     last_circuit = circuit;
                     if verbose { println!("[box] output A={} B={} circuit A={} B={}", out[0], out[1], circuit[0], circuit[1]); }
-                    send.push(wrap(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "props": {
-                        "intensityA": out[0], "intensityB": out[1], "channelAStatus": circuit[0], "channelBStatus": circuit[1] } }] })));
+                    let mut props = json!({ "intensityA": out[0], "intensityB": out[1] });
+                    if !s.is_v2() {
+                        props["channelAStatus"] = circuit[0].into();
+                        props["channelBStatus"] = circuit[1].into();
+                    }
+                    send.push(wrap(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": slot, "props": props }] })));
                 }
             }
         }
@@ -209,16 +246,16 @@ fn handle_request(req: &Value, s: &mut SimState, tasks: &mut [VecDeque<Task>; 2]
         "devices.get" => respond(send, &id, json!({ "devices": [device(s)] })),
         "ping" => respond(send, &id, json!(0)),
         "device.op.clear" => {
-            if d["s"] != SLOT {
+            if d["s"] != s.slot.as_str() {
                 return fail(send, &id, "slot_not_found");
             }
             let ch = d["c"].as_u64().unwrap_or(0).min(1) as usize;
             for t in tasks[ch].drain(..) {
-                send.push(wrap(json!({ "t": "resp", "reqId": t.req_id, "result": { "type": 0, "reason": "cleared", "slotId": SLOT, "channel": ch } })));
+                send.push(wrap(json!({ "t": "resp", "reqId": t.req_id, "result": { "type": 0, "reason": "cleared", "slotId": s.slot, "channel": ch } })));
             }
             if let Some(t) = temps[ch].take() {
                 s.temp[ch] = 0;
-                send.push(wrap(json!({ "t": "resp", "reqId": t.req_id, "result": { "type": 4, "reason": "cleared", "slotId": SLOT, "channel": ch } })));
+                send.push(wrap(json!({ "t": "resp", "reqId": t.req_id, "result": { "type": 4, "reason": "cleared", "slotId": s.slot, "channel": ch } })));
             }
             s.clears[ch] += 1;
             s.queued[ch] = 0;
@@ -228,12 +265,12 @@ fn handle_request(req: &Value, s: &mut SimState, tasks: &mut [VecDeque<Task>; 2]
             respond(send, &id, json!({}));
         }
         "device.op" => {
-            if d["s"] != SLOT {
+            if d["s"] != s.slot.as_str() {
                 return fail(send, &id, "slot_not_found");
             }
             let ch = d["c"].as_u64().unwrap_or(0).min(1) as usize;
             let name = ["A", "B"][ch];
-            let done = json!({ "type": d["t"], "reason": "completed", "slotId": SLOT, "channel": ch });
+            let done = json!({ "type": d["t"], "reason": "completed", "slotId": s.slot, "channel": ch });
             match d["t"].as_u64() {
                 Some(3) => {
                     let v = d["v"].as_i64().unwrap_or(0);
@@ -261,7 +298,9 @@ fn handle_request(req: &Value, s: &mut SimState, tasks: &mut [VecDeque<Task>; 2]
                 }
                 Some(0) => {
                     let frames: Vec<String> = d["v"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    if frames.is_empty() || frames.iter().any(|f| !frame_is_valid(f)) {
+                    // a 2.0 takes its own frames, marked `ver: 2`, and a 3.0 takes only its own
+                    let right_kind = if s.is_v2() { d["ver"] == 2 && frames.iter().all(|f| frame_is_valid_v2(f)) } else { d["ver"].is_null() && frames.iter().all(|f| frame_is_valid(f)) };
+                    if frames.is_empty() || !right_kind {
                         s.bad_frames += 1;
                         return fail(send, &id, "invalid_operate");
                     }
@@ -302,5 +341,13 @@ mod tests {
         assert!(!frame_is_valid("F10A0A0A00000000"), "frequency 241");
         assert!(!frame_is_valid("0A0A0A0A0000000"), "short");
         assert!(!frame_is_valid("0A0A0A0A0000000Z"), "not hex");
+    }
+
+    #[test]
+    fn a_2_0_frame_is_three_bytes() {
+        assert!(frame_is_valid_v2("210102"));
+        assert!(!frame_is_valid_v2("0A0A0A0A64646464"), "a 3.0 frame");
+        assert!(!frame_is_valid_v2("21010Z"), "not hex");
+        assert!(!frame_is_valid_v2("2101F2"), "reserved bits set");
     }
 }

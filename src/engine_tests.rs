@@ -252,11 +252,11 @@ fn the_link_follows_the_app_and_the_box() {
 }
 
 #[test]
-fn only_a_coyote_3_counts_as_a_box() {
+fn only_the_devices_we_can_drive_count_as_boxes() {
     let mut s = Sim::new();
-    s.kind = "COYOTE_020";
+    s.kind = "OVC_1"; // an Opossum vibration controller
     s.attach(10, 10);
-    assert_eq!(s.state()["link"], "attached", "a Coyote 2.0 needs different frames and is not supported yet");
+    assert_eq!(s.state()["link"], "attached", "this program cannot drive an Opossum");
     s.add("A", "TIDE", 30, 0);
     s.ui("play", json!({ "ch": "A" }));
     s.run(2000);

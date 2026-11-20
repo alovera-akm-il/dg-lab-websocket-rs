@@ -436,3 +436,39 @@ async fn the_page_socket_gets_keepalive_pings_so_an_idle_connection_is_not_cut()
     page.cmd("sessionLength", json!({ "length": 900 })).await;
     page.until("the change", |s| s["session"]["length"] == 900).await;
 }
+
+#[tokio::test]
+async fn two_phones_with_a_3_0_and_a_2_0_are_driven_at_once_with_each_ones_own_frames() {
+    let server = start().await;
+    let mut page = Page::open(server.addr).await;
+    let st = page.until("the controller to connect to the relay", |s| s["pairing"]["controllerId"].as_str().is_some_and(|i| !i.is_empty())).await;
+    let tid = st["pairing"]["controllerId"].as_str().unwrap().to_string();
+    let url = format!("ws://{}/v4?tid={tid}", server.addr);
+    let (box1, _t1) = sim::spawn_with(url.clone(), SimState::with_box("IDzSTKAL", "COYOTE_030"));
+    page.until("the first box", |s| s["link"] == "ready").await;
+    let (box2, _t2) = sim::spawn_with(url, SimState::with_box("K3vQm9Tw", "COYOTE_020"));
+    let st = page.until("both boxes", |s| s["boxes"].as_array().is_some_and(|b| b.len() == 2 && b[1]["connected"] == true)).await;
+    assert_eq!((st["boxes"][0]["label"].as_str(), st["boxes"][1]["label"].as_str()), (Some("Coyote 3.0"), Some("Coyote 2.0")));
+    assert_eq!(st["boxes"][1]["channels"]["A"]["circuit"], json!(null), "a 2.0 reports no circuit status");
+
+    page.cmd("add", json!({ "box": "box-1", "ch": "A", "wf": "TIDE", "dur": 30 })).await;
+    page.cmd("add", json!({ "box": "box-2", "ch": "A", "wf": "TIDE", "dur": 30 })).await;
+    page.cmd("play", json!({ "box": "all", "ch": "A" })).await;
+    sleep(Duration::from_millis(2500)).await;
+    for (name, app) in [("3.0", &box1), ("2.0", &box2)] {
+        let s = app.lock().unwrap();
+        assert_eq!(s.bad_frames, 0, "the {name} rejected a frame");
+        assert!(s.played[0].len() >= 10, "the {name} played {} frames", s.played[0].len());
+        assert!(s.played[1].is_empty(), "channel B of the {name} was not asked to play");
+    }
+    assert!(box2.lock().unwrap().played[0].iter().all(|f| sim::frame_is_valid_v2(f)));
+    assert!(box1.lock().unwrap().played[0].iter().all(|f| sim::frame_is_valid(f)));
+
+    page.cmd("stopAll", json!({})).await;
+    let st = page.until("everything stopped", |s| s["boxes"].as_array().is_some_and(|b| b.iter().all(|x| x["playlists"]["A"]["status"] == "stopped"))).await;
+    assert_eq!(st["session"]["status"], "stopped");
+    sleep(Duration::from_millis(600)).await;
+    for app in [&box1, &box2] {
+        assert!(app.lock().unwrap().clears[0] >= 1, "Stop cleared the queue on every box");
+    }
+}
