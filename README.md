@@ -74,7 +74,9 @@ The relay accepts an app on any path (`/v4`, `/v4/`, `/`, ...), because the V4 p
 - **Overrides.** Temporarily add to or remove from a channel's level for a set time, once or repeating. The playlist waits and resumes.
 - **Save and reload** playlists, sessions and override presets.
 - **Settings.** Max intensity (default 200), theme.
-- **Box status.** The page shows the battery and, beside each channel, what the box reports about its output circuit: Normal, Open circuit (an electrode is off or a lead is unplugged), Output fault, Blocked, or No output. It is information only; nothing is stopped because of it. It comes from the box, so it appears only if the box sends it (not yet seen on a real box).
+- **Phone buttons.** The DG-LAB app has ten buttons on its socket screen. Tapping one tells this program its number (0 to 9), and what each one does is up to you: stop everything, pause or resume, next or previous item, a small level step (at most 5), run a saved override preset, cancel overrides, start, pause or stop the session. Set them in **Settings, Phone buttons** (or with `dgctl.py button`); they are saved in `config.json`. Every tap is shown on the page and logged. Stop works without a box; the rest need one, and every level is still limited by the max intensity.
+- **App health.** The program pings the app every few seconds and the page shows how quickly it answers ("App answers in 24 ms"), or "App not responding for 9 s" if the phone has gone quiet (asleep, or off the Wi-Fi). It is information only: nothing is paused because of it.
+- **Box status.** The page shows the battery (or "not reported" when the app sends 0, which it does when it has not read it) and, beside each channel, what the box reports about its output circuit: Normal, Open circuit (an electrode is off or a lead is unplugged), Output fault, Blocked, or No output. It also shows each channel's limits from the app: a cap lower than the max intensity (with the comfort and absolute limits), muted, and overheated. The page keeps levels within that cap. It is information only; nothing is stopped because of it. It comes from the box, and a real box has been seen sending it.
 
 Loading never starts anything, and nothing saved can restore an intensity.
 
@@ -83,7 +85,7 @@ Loading never starts anything, and nothing saved can restore an intensity.
 This drives a device that delivers electric current to a body. Read this once.
 
 - **Stop is always on screen** (red, top right, also the `Esc` key). It clears both channels' queues on the box, sets both channels to 0 and cancels everything. If the page has lost its connection to the server it says so and does not pretend the command was sent.
-- **The server clamps every level** to 0 and the max intensity. The page is never trusted. The box also has its own soft limit, set in the DG-LAB app, which the lower of the two honours.
+- **The server clamps every level** to 0 and the max intensity, and for each channel to the limit the app reports for it (`intensityMax`, from the app's comfort and absolute limits), whichever is lower. The page is never trusted. The box also has its own soft limit, which Bluetooth sets and V4 does not report; the lowest of them applies.
 - **Base levels are never saved or restored.** Starting the program, connecting the box or loading a playlist never changes the output. When the box connects, its current level is adopted as the base, and a turn of the wheel on the box is adopted too, never fought.
 - **There is no password.** Anyone on your Wi-Fi who can reach the port can drive the box. That is a deliberate choice for a private home network; if the machine is reachable from elsewhere (a VPN, for example), think before adding that address to `bind`.
 - **The first time, go slowly.** The things only the box can answer are listed below. Try overrides at a small change first.
@@ -94,7 +96,7 @@ Everything lives in `~/.config/dg-lab-websocket/` (private to you, mode 0700, fi
 
 | Path | What |
 | --- | --- |
-| `config.json` | Settings, UI preferences and the index of saved files (name and file slug) |
+| `config.json` | Settings, UI preferences, what the phone's buttons do, and the index of saved files (name and file slug) |
 | `playlists/*.json` | One saved playlist per file |
 | `sessions/*.json` | One saved session per file |
 | `overrides/*.json` | One override preset per file |
@@ -134,7 +136,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-109 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app. See `docs/RESEARCH.md` section 6.11.
+127 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 
@@ -143,7 +145,7 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 1. Does the app's temporary-intensity command accept a **negative** amount, and does the level return afterwards? If not, use `--override-mode step`.
 2. How the app and box behave when a level step would pass the box's **soft limit**.
 3. How closely the page's play position tracks the box (the schedule assumes about two seconds of queue).
-4. Whether the box sends the per-channel circuit status (`channelAStatus`, `channelBStatus`) the way the V4 documentation describes. If it does not, the status just does not appear.
+4. Whether the app sends `custom.action` for its buttons, and which numbers (the older docs say 0 to 4 are channel A's and 5 to 9 channel B's). Every tap is logged as `Phone button N: ...`, so the first test shows it.
 
 ## Layout
 
@@ -151,6 +153,7 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 | --- | --- |
 | `src/relay.rs` | The V4 relay |
 | `src/engine.rs` | Playlists, sessions, overrides, level steering, the schedule of pulses |
+| `src/buttons.rs` | What the app's ten buttons do |
 | `src/controller.rs` | The controller's connection to a relay |
 | `src/web.rs` | The page, the QR code and the live feed |
 | `src/config.rs`, `src/store.rs` | `config.json`, the saved files, `workspace.json` |
@@ -160,6 +163,7 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 | `scripts/` | `dgctl.py`, the terminal control, with its manual and tests |
 | `web/` | The page: Bootstrap, jQuery and the font are vendored, so it works offline |
 | `docs/` | `DESIGN.md` and `RESEARCH.md` |
+| `mockups/` | Design mockups for things not built yet: the Pawprint button, and several boxes (`multibox.html` pages, and `multibox-live.html`, a working prototype); open the HTML file in a browser |
 
 ## Licence
 

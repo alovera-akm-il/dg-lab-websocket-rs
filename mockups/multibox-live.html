@@ -1,0 +1,1093 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Coyote console, several boxes</title>
+  <script>
+    (function () {
+      var t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try { var u = new URLSearchParams(location.search).get('theme'); if (u === 'light' || u === 'dark') t = u; } catch (e) {}
+      var d = document.documentElement.getAttribute('data-theme'); if (d === 'light' || d === 'dark') t = d;
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../web/vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="../web/css/app.css">
+  <style>
+    /* Prototype only. The page is the console's own markup and styles; this file adds what several boxes need. */
+    .box-sec { padding: 20px 22px; }
+    .box-sec.is-down { background: color-mix(in srgb, var(--sunk) 60%, var(--surface)); }
+    .box-head { display: flex; align-items: flex-start; gap: 10px; }
+    .box-head h2 { font-size: 18px; margin: 0; font-weight: 650; }
+    .box-head .grow { flex: 1 1 auto; min-width: 0; }
+    .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--sunk); color: var(--ink-2); vertical-align: middle; white-space: nowrap; margin-left: 4px; }
+    .tag.t2 { border-color: color-mix(in srgb, var(--caution) 55%, var(--line)); color: var(--ink); }
+    .box-meta { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+    .box-meta .battery { margin: 0; flex: 1; }
+    .btn-stop.btn-sm { min-height: 0; padding-inline: 12px; font-size: 13px; --bs-btn-padding-y: 5px; }
+    .lane { display: grid; grid-template-columns: 26px 54px minmax(0, 1fr); gap: 4px 12px; align-items: center; margin-top: 14px; }
+    .lane .num { font-size: 36px; line-height: 1; color: var(--chan); text-align: left; }
+    .lane .lane-sub { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: -2px; }
+    .lane-sub .fine { margin: 0; }
+    .lane.is-follow .lane-ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .lane.is-follow .lane-ctl .fine { margin: 0; }
+    .lane.is-down { opacity: 0.55; pointer-events: none; }
+    .who { display: inline-block; font-size: 12px; font-weight: 650; padding: 1px 8px; border-radius: 6px; background: var(--sunk); border: 1px solid var(--line-strong); color: var(--ink); white-space: nowrap; }
+    .rail-note { margin: 14px 0 0; }
+    .app-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 13.5px; }
+    .app-row .circuit { flex: 1; }
+    .callout { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 18px; align-items: center; padding: 16px 18px; border: 1px solid var(--ink); border-radius: var(--r-panel); background: var(--surface); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ink) 9%, transparent), var(--shadow); }
+    .callout b { font-size: 15.5px; }
+    .callout .fine { margin: 3px 0 0; }
+    .callout .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+    @media (max-width: 800px) { .callout { grid-template-columns: minmax(0, 1fr); } }
+    .info { padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line)); border-radius: var(--r-inset); background: var(--surface); font-size: 14px; }
+    .info.bad { border-color: color-mix(in srgb, var(--stop) 50%, var(--line)); }
+    .view-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .view-bar h2 { font-size: 20px; margin: 0; font-weight: 640; font-stretch: 90%; }
+    .pl-move { display: grid !important; }
+    .pl-grip { display: none !important; }
+    .pl-note { padding: 12px 22px; border-top: 1px solid var(--line); background: var(--sunk); font-size: 14px; display: flex; gap: 10px 14px; align-items: center; flex-wrap: wrap; }
+    .pl-note .grow { flex: 1 1 220px; min-width: 0; }
+    .scope-rows canvas { display: block; width: 100%; }
+    .bx-card { padding: 14px 0; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+    .bx-card:first-of-type { border-top: 0; padding-top: 4px; }
+    .bx-card.dim { opacity: 0.62; }
+    .bx-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .bx-row .form-control { max-width: 170px; }
+    .bx-row .form-select { max-width: 230px; }
+    .bx-card .fine { margin: 0; }
+    .opt-line { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 2px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--surface); cursor: pointer; }
+    .opt-line + .opt-line { margin-top: 8px; }
+    .opt-line.on { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 10%, transparent); }
+    .opt-line .fine { grid-column: 2; margin: 0; }
+    .opt-line input { margin-top: 3px; }
+    .qr-box { width: 150px; height: 150px; border-radius: 12px; border: 1px solid var(--line-strong); background: #fff; padding: 8px; flex: none; }
+    .qr-box img { width: 100%; height: 100%; display: block; }
+    .test-grid { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+    .dropdown-menu { --bs-dropdown-bg: var(--surface); --bs-dropdown-color: var(--ink); --bs-dropdown-border-color: var(--line-strong); --bs-dropdown-link-color: var(--ink); --bs-dropdown-link-hover-bg: var(--sunk); --bs-dropdown-link-hover-color: var(--ink); --bs-dropdown-link-active-bg: var(--ink); --bs-dropdown-link-active-color: var(--paper); font-size: 14px; }
+    .mockbar { gap: 10px 16px; padding-bottom: 12px; }
+    .mockbar .grp { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    body { padding-bottom: 120px; }
+    .toast-zone { bottom: 132px; }
+    #noticeZone:empty, #downZone:empty { display: none; }
+    code { color: var(--ink); background: var(--sunk); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; font-size: 12.5px; }
+    @media (max-width: 700px) { .mockbar { position: static; } body { padding-bottom: 24px; } .toast-zone { bottom: 16px; } }
+    .stat-line { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
+    @media (max-width: 991.98px) { .box-sec { background: var(--surface); } }
+  </style>
+</head>
+<body data-link="ready">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Hard split: top half channel A, bottom half channel B. Used for playlist rows that drive both channels. -->
+    <linearGradient id="gAB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:var(--chA)"/><stop offset=".5" style="stop-color:var(--chA)"/>
+      <stop offset=".5" style="stop-color:var(--chB)"/><stop offset="1" style="stop-color:var(--chB)"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-brand" viewBox="0 0 24 24"><path d="M2 12h3.5l2-6.5 3.5 13 3-9.5 1.8 5 1.7-2H22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L9.2 4.1A.8.8 0 0 0 8 4.8z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><rect x="5" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M19 6v12a.7.7 0 0 1-1.1.6l-8.6-6a.7.7 0 0 1 0-1.2l8.6-6A.7.7 0 0 1 19 6z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><rect x="16.6" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M5 6v12a.7.7 0 0 0 1.1.6l8.6-6a.7.7 0 0 0 0-1.2l-8.6-6A.7.7 0 0 0 5 6z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2.4" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></g></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.2a1.7 1.7 0 0 0-1.7-1.7H6.2a1.7 1.7 0 0 0-1.7 1.7v7.6a1.7 1.7 0 0 0 1.7 1.7h2.3"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15L12 15.8 6.5 19.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></g></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></g></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#" onclick="return false">
+      <svg class="icon icon-brand" aria-hidden="true"><use href="#i-brand"/></svg>
+      <span>Coyote console</span>
+    </a>
+    <div class="link-status" id="linkStatus" role="status" aria-live="polite">
+      <span class="dot" aria-hidden="true"></span><span class="txt">Waiting for the app</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-quiet btn-icon" id="btnSettings" aria-label="Settings" title="Settings">
+        <svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>
+      </button>
+      <button type="button" class="btn btn-quiet btn-icon" id="btnTheme" aria-label="Switch theme" title="Switch theme">
+        <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <button type="button" class="btn btn-stop" id="btnStopAll" title="Stop all output on every box and set every channel to 0 (Esc)">
+        <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="deck">
+  <aside class="rail" id="rail"></aside>
+  <div class="workspace" id="workspace"></div>
+</main>
+
+<!-- Waveform library -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="library" aria-labelledby="libTitle">
+  <div class="offcanvas-header">
+    <h2 class="offcanvas-title" id="libTitle">Waveform library</h2>
+    <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="offcanvas" aria-label="Close library"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="lib-search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="search" class="form-control" id="libSearch" placeholder="Search waveforms" aria-label="Search waveforms" autocomplete="off">
+  </div>
+  <div class="offcanvas-body">
+    <div class="lib-grid" id="libGrid" role="listbox" aria-label="Waveforms"></div>
+    <p class="fine" id="libNone" hidden>No waveform matches that search.</p>
+  </div>
+  <div class="lib-foot">
+    <p class="lib-pick" id="libPick">Select a waveform to add it.</p>
+    <div class="lib-opts">
+      <div class="chips" id="durChips" role="group" aria-label="Duration"></div>
+      <div class="seg" id="libSeg" role="group" aria-label="Add to"></div>
+    </div>
+    <div class="lib-level">
+      <span class="ov-label" id="libLevelLabel">Level, relative to the base level</span>
+      <div class="dur dur-wide" id="libLevel" role="group" aria-labelledby="libLevelLabel">
+        <button type="button" data-dir="-1" aria-label="Lower">&minus;</button><span>Base</span><button type="button" data-dir="1" aria-label="Higher">+</button>
+      </div>
+    </div>
+    <button type="button" class="btn btn-ink w-100" id="btnLibAdd" disabled>Add to playlist</button>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="settingsTitle">Settings</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body" id="settingsBody"></div>
+      <div class="modal-footer"><button type="button" class="btn btn-ink" data-bs-dismiss="modal">Done</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- Add a box -->
+<div class="modal fade" id="addModal" tabindex="-1" aria-labelledby="addTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="addTitle">Add a box</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <h3 style="font-size:16px;font-weight:620">On this phone</h3>
+        <p class="fine">If the DG-LAB app can show two boxes at once, connect the second box in the app. It appears here by itself.</p>
+        <h3 style="font-size:16px;font-weight:620;margin-top:18px">On a second phone</h3>
+        <p class="fine">Scan the same code in the DG-LAB app on the second phone. Each phone brings its own box and has its own connection check.</p>
+        <div class="d-flex gap-3 align-items-start flex-wrap">
+          <div class="qr-box"><img src="../web/mock/qr.svg" alt="The pairing code, the same one as before"></div>
+          <div style="flex:1 1 200px;min-width:0">
+            <label class="ov-label" for="addUrl">Or copy the address</label>
+            <input id="addUrl" class="form-control form-control-sm" readonly value="ws://192.168.1.20:4000/v4?tid=3c1a09e2">
+            <p class="fine" style="margin-top:10px">A box that connects is announced here once, and nothing plays on it until you say so.</p>
+          </div>
+        </div>
+        <p class="fine" style="margin-top:16px"><b>In this prototype</b> use the Design preview bar at the bottom to connect a box.</p>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-ink" data-bs-dismiss="modal">Done</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- Try a waveform on a box -->
+<div class="modal fade" id="testModal" tabindex="-1" aria-labelledby="testTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="testTitle">Try it gently first</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body" id="testBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-quiet" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-ink" id="btnTestGo">Send for 10 seconds</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm -->
+<div class="modal fade" id="confirmModal" tabindex="-1" aria-labelledby="confirmTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title" id="confirmTitle">Are you sure?</h2>
+        <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="modal" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body"><p id="confirmBody"></p></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-quiet" data-bs-dismiss="modal">Keep it</button>
+        <button type="button" class="btn btn-ink" id="btnConfirmGo">Forget</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-zone" aria-live="polite" aria-atomic="true">
+  <div class="toast align-items-center border-0" id="toast" role="status" data-bs-delay="4200">
+    <div class="d-flex"><div class="toast-body" id="toastBody"></div></div>
+  </div>
+</div>
+
+<!-- Design preview only: stands in for what the boxes and phones would do. -->
+<div class="mockbar" id="mockbar">
+  <span>Design preview</span>
+  <div class="grp" role="group" aria-label="Bring a box in">
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="new2">Connect a Coyote 2.0</button>
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="new3">Connect another 3.0</button>
+  </div>
+  <div class="grp" role="group" aria-label="Make a box drop and return">
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="drop">A box drops</button>
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="back">It comes back</button>
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="newid">Back with a new ID</button>
+  </div>
+  <div class="grp" role="group" aria-label="Phone">
+    <button type="button" class="btn btn-quiet btn-sm" data-demo="quiet">Phone goes quiet</button>
+  </div>
+  <div class="grp" role="group" aria-label="Playback speed">
+    <button type="button" class="btn btn-quiet btn-sm" data-demo-speed="1">1&times;</button>
+    <button type="button" class="btn btn-quiet btn-sm" data-demo-speed="5">5&times;</button>
+    <button type="button" class="btn btn-quiet btn-sm" data-demo-speed="20">20&times;</button>
+  </div>
+  <button type="button" class="btn btn-quiet btn-sm" data-demo="reset">Start over</button>
+</div>
+
+<script src="../web/vendor/jquery/jquery.min.js"></script>
+<script src="../web/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="../web/js/waveform.js"></script>
+<script>window.WF_DATA = [{"id":"EXTRUSTION","name":"Extrusion","frames":["0A0A0A0A00000000","0A0A0A0A64646464"]},{"id":"BUBBLE","name":"Bubble","frames":["2D2D2D2D00000000","2D2D2D2D64646464"]},{"id":"RHYTHM","name":"Rhythm","frames":["0A0A0A0A00000000","0A0A0A0A32323232","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A32323232","0A0A0A0A64646464","1919191964646464","1D1D1D1D64646464","2222222264646464","2626262664646464","2B2B2B2B64646464","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"AIR_WAVES","name":"Air Waves","frames":["0A0A0A0A64646464","1717171764646464","2424242464646464","3232323264646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000"]},{"id":"DANCE","name":"Dance","frames":["0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464"]},{"id":"CLIMB","name":"Climb","frames":["3030303032323232","282828283C3C3C3C","2020202046464646","1919191950505050","111111115A5A5A5A","0A0A0A0A64646464"]},{"id":"SHADE","name":"Shade","frames":["6464646464646464","6464646464646464"]},{"id":"PULSE","name":"Pulse","frames":["0A0A0A0A64646464","0D0D0D0D64646464","1010101064646464","1313131364646464","1616161664646464","1C1C1C1C64646464","2525252564646464","2E2E2E2E64646464","3737373764646464","4040404064646464","4E4E4E4E64646464","6C6C6C6C64646464","7979797964646464","8686868664646464","9393939364646464","A0A0A0A064646464"]},{"id":"BREATHING","name":"Breathing","frames":["0A0A0A0A00000000","0A0A0A0A14141414","0A0A0A0A28282828","0A0A0A0A3C3C3C3C","0A0A0A0A50505050","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"TIDE","name":"Tide","frames":["0A0A0A0A00000000","0B0B0B0B10101010","0D0D0D0D21212121","0E0E0E0E32323232","1010101042424242","1212121253535353","1313131364646464","151515155C5C5C5C","1616161654545454","181818184C4C4C4C","1A1A1A1A44444444","1A1A1A1A00000000","1B1B1B1B10101010","1D1D1D1D21212121","1E1E1E1E32323232","2020202042424242","2222222253535353","2323232364646464","252525255C5C5C5C","2626262654545454","282828284C4C4C4C","2A2A2A2A44444444","0A0A0A0A00000000"]},{"id":"PULSATING","name":"Pulsating","frames":["0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A42424242","0A0A0A0A21212121","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A42424242","0A0A0A0A21212121","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A42424242","0A0A0A0A21212121","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"QUICK_RUB","name":"Quick Rub","frames":["0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"GRADUALRUB","name":"Gradual Rub","frames":["0A0A0A0A00000000","0A0A0A0A1C1C1C1C","0A0A0A0A00000000","0A0A0A0A34343434","0A0A0A0A00000000","0A0A0A0A49494949","0A0A0A0A00000000","0A0A0A0A57575757","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A1C1C1C1C","0A0A0A0A00000000","0A0A0A0A34343434","0A0A0A0A00000000","0A0A0A0A49494949","0A0A0A0A00000000","0A0A0A0A57575757","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"HEARTBEAT","name":"Heartbeat","frames":["7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A4B4B4B4B","0A0A0A0A53535353","0A0A0A0A5B5B5B5B","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A4B4B4B4B","0A0A0A0A53535353","0A0A0A0A5B5B5B5B","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"COMPRESS","name":"Compress","frames":["4A4A4A4A64646464","4545454564646464","4040404064646464","3B3B3B3B64646464","3636363664646464","3232323264646464","2D2D2D2D64646464","2828282864646464","2323232364646464","1E1E1E1E64646464","1A1A1A1A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464","0A0A0A0A64646464"]},{"id":"RHYTHMIC","name":"Rhythmic","frames":["0A0A0A0A00000000","0A0A0A0A14141414","0A0A0A0A28282828","0A0A0A0A3C3C3C3C","0A0A0A0A50505050","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A19191919","0A0A0A0A32323232","0A0A0A0A4B4B4B4B","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A21212121","0A0A0A0A42424242","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A32323232","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000"]},{"id":"GRAINY","name":"Grainy","frames":["0A0A0A0A64646464","0B0B0B0B64646464","0D0D0D0D64646464","0F0F0F0F00000000","0F0F0F0F64646464","1111111164646464","1313131364646464","1414141400000000","1414141464646464","1616161664646464","1818181864646464","1A1A1A1A00000000","1A1A1A1A64646464","1C1C1C1C64646464","1D1D1D1D64646464","1F1F1F1F00000000","1F1F1F1F64646464","2121212164646464","2323232364646464","2525252500000000","2525252564646464","2626262664646464","2828282864646464","2A2A2A2A00000000","2A2A2A2A64646464","2C2C2C2C64646464","2E2E2E2E64646464","3030303000000000"]},{"id":"BOUNCY","name":"Bouncy","frames":["0A0A0A0A00000000","0A0A0A0A21212121","0B0B0B0B42424242","0C0C0C0C64646464","0C0C0C0C00000000","0D0D0D0D21212121","0E0E0E0E42424242","0F0F0F0F64646464","0F0F0F0F00000000","0F0F0F0F21212121","1010101042424242","1111111164646464","1111111100000000","1212121221212121","1313131342424242","1414141464646464","1414141400000000","1414141421212121","1515151542424242","1616161664646464","1616161600000000","1717171721212121","1818181842424242","1919191964646464","1919191900000000","1919191921212121","1A1A1A1A42424242","1B1B1B1B64646464","1B1B1B1B00000000","1C1C1C1C21212121","1D1D1D1D42424242","1E1E1E1E64646464","1E1E1E1E00000000","1E1E1E1E21212121","1F1F1F1F42424242","2020202064646464","2020202000000000","2121212121212121","2222222242424242","2323232364646464","2323232300000000","2323232321212121","2424242442424242","2525252564646464","2525252500000000","2626262621212121","2727272742424242","2828282864646464","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"RIPPLE","name":"Ripple","frames":["0A0A0A0A00000000","0A0A0A0A32323232","0A0A0A0A64646464","0A0A0A0A49494949","1111111100000000","1111111132323232","1111111164646464","1111111149494949","1919191900000000","1919191932323232","1919191964646464","1919191949494949","2121212100000000","2121212132323232","2121212164646464","2121212149494949","2828282800000000","2828282832323232","2828282864646464","2828282849494949","3030303000000000","3030303032323232","3030303064646464","3030303049494949","3838383800000000","3838383832323232","3838383864646464","3838383849494949","3F3F3F3F00000000","3F3F3F3F32323232","3F3F3F3F64646464","3F3F3F3F49494949","4747474700000000","4747474732323232","4747474764646464","4747474749494949","4F4F4F4F00000000","4F4F4F4F32323232","4F4F4F4F64646464","4F4F4F4F49494949","5656565600000000","5656565632323232","5656565664646464","5656565649494949","5E5E5E5E00000000","5E5E5E5E32323232","5E5E5E5E64646464","5E5E5E5E49494949","6464646400000000","6464646432323232","6464646464646464","6464646449494949","6666666600000000","6666666632323232","6666666664646464","6666666649494949","0A0A0A0A00000000"]},{"id":"RAINFALL","name":"Rainfall","frames":["0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","0E0E0E0E21212121","0E0E0E0E42424242","0E0E0E0E64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","3A3A3A3A64646464","0A0A0A0A00000000","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"TEMPO_TAP","name":"Tempo Tap","frames":["1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","1818181864646464","1818181864646464","1818181864646464","1818181800000000","1818181800000000","1818181800000000","1818181800000000","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","7070707064646464","0A0A0A0A00000000","0A0A0A0A00000000"]},{"id":"SIGNAL","name":"Signal","frames":["BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","BEBEBEBE64646464","0A0A0A0A00000000","1010101021212121","1717171742424242","1E1E1E1E64646464","0A0A0A0A00000000","1010101021212121","1717171742424242","1E1E1E1E64646464","0A0A0A0A00000000","1010101021212121","1717171742424242","1E1E1E1E64646464","0A0A0A0A00000000","1010101021212121","1717171742424242","1E1E1E1E64646464","0A0A0A0A00000000","1010101021212121","1717171742424242","1E1E1E1E64646464"]},{"id":"TEASE_1","name":"Tease 1","frames":["0A0A0A0A00000000","0C0C0C0C19191919","0E0E0E0E32323232","101010104B4B4B4B","1212121264646464","1515151564646464","1717171764646464","1919191900000000","1B1B1B1B00000000","1E1E1E1E00000000","0A0A0A0A00000000","0C0C0C0C19191919","0E0E0E0E32323232","101010104B4B4B4B","1212121264646464","1515151564646464","1717171764646464","1919191900000000","1B1B1B1B00000000","1E1E1E1E00000000","0A0A0A0A00000000","0C0C0C0C19191919","0E0E0E0E32323232","101010104B4B4B4B","1212121264646464","1515151564646464","1717171764646464","1919191900000000","1B1B1B1B00000000","1E1E1E1E00000000","0A0A0A0A00000000","0C0C0C0C19191919","0E0E0E0E32323232","101010104B4B4B4B","1212121264646464","1515151564646464","1717171764646464","1919191900000000","1B1B1B1B00000000","1E1E1E1E00000000","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000","0A0A0A0A64646464","0A0A0A0A00000000"]},{"id":"TEASE_2","name":"Tease 2","frames":["2525252500000000","222222220B0B0B0B","2020202016161616","1E1E1E1E21212121","1C1C1C1C2C2C2C2C","1919191937373737","1717171742424242","151515154D4D4D4D","1313131358585858","1111111164646464","2525252500000000","222222220B0B0B0B","2020202016161616","1E1E1E1E21212121","1C1C1C1C2C2C2C2C","1919191937373737","1717171742424242","151515154D4D4D4D","1313131358585858","1111111164646464","2525252500000000","222222220B0B0B0B","2020202016161616","1E1E1E1E21212121","1C1C1C1C2C2C2C2C","1919191937373737","1717171742424242","151515154D4D4D4D","1313131358585858","1111111164646464","2525252500000000","222222220B0B0B0B","2020202016161616","1E1E1E1E21212121","1C1C1C1C2C2C2C2C","1919191937373737","1717171742424242","151515154D4D4D4D","1313131358585858","1111111164646464","0A0A0A0A00000000","0B0B0B0B64646464","0B0B0B0B00000000","0C0C0C0C64646464","0C0C0C0C00000000","0D0D0D0D64646464","0D0D0D0D00000000","0E0E0E0E64646464","0E0E0E0E00000000","0F0F0F0F64646464","0F0F0F0F00000000","1010101064646464","1010101000000000","1111111164646464","1111111100000000","1212121264646464","1212121200000000","1313131364646464","1313131300000000","1414141464646464","1414141400000000","1515151564646464","1515151500000000","1616161664646464","1616161600000000","1717171764646464","1717171700000000","1818181864646464","1818181800000000","1919191964646464","1919191900000000","1A1A1A1A64646464","1A1A1A1A00000000","1B1B1B1B64646464","1B1B1B1B00000000","1C1C1C1C64646464","1C1C1C1C00000000","1D1D1D1D64646464","1D1D1D1D00000000","1E1E1E1E64646464","0A0A0A0A00000000","0A0A0A0A00000000"]}];</script>
+<script>
+(function () {
+  'use strict';
+
+  // ------------------------------------------------------------------ helpers
+  var CHS = ['A', 'B'];
+  var WF = Wave.load(window.WF_DATA), wfById = {};
+  WF.forEach(function (w) { wfById[w.id] = w; });
+  var DUR_PRESETS = [10, 30, 60, 120, 300];
+  var PING_QUIET_AFTER = 6;
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function fmt(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function fmtClock(s) { s = Math.max(0, Math.round(s)); var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; return h ? h + ':' + ('0' + m).slice(-2) + ':' + ('0' + r).slice(-2) : m + ':' + ('0' + r).slice(-2); }
+  function fmtLong(s) { s = Math.round(s); var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; if (h) return h + ' h' + (m ? ' ' + m + ' min' : ''); return m ? (m + ' min' + (r ? ' ' + r + ' s' : '')) : (r + ' s'); }
+  function fmtDelta(v) { return (v < 0 ? '−' : '+') + Math.abs(v); }
+  function fmtLevel(v) { return v === 0 ? 'Base' : (v > 0 ? '+' : '−') + Math.abs(v); }
+  function count(n) { return n + (n === 1 ? ' item' : ' items'); }
+  function esc(s) { return $('<div>').text(s).html(); }
+  function itemStepFor(dur, dir) { return (dur < 60 || (dur === 60 && dir < 0) ? 5 : 15) * dir; }
+  function icon(id) { return '<svg class="icon" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function setFill(el) { var max = +el.max || 1; el.style.setProperty('--fill', (100 * el.value / max) + '%'); }
+  function randId() { var a = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789', s = ''; for (var i = 0; i < 8; i++) s += a[Math.floor(Math.random() * a.length)]; return s; }
+
+  // ------------------------------------------------------------------ state
+  var S, uid = 0, themePref = 'system';
+
+  function newChan() { return { base: 0, items: [], mode: 'loop', index: 0, status: 'stopped', pos: 0, follow: null, ov: null, name: null }; }
+  function newBox(o) {
+    var n = ++S.seq;
+    var b = { key: 'box-' + n, n: n, name: o.name || ('Box ' + n), type: o.type, ids: [o.id], app: o.app || '9fccd648', connected: true, inUse: o.inUse !== false,
+      battery: o.battery, appLimit: o.appLimit || null, circuit: o.circuit || null, lastSeen: 'now', ch: { A: newChan(), B: newChan() }, dropped: false };
+    S.boxes.push(b);
+    return b;
+  }
+  function item(wf, dur, level) { return { id: 'i' + (++uid), wf: wf, dur: dur, level: level || 0 }; }
+  function seedBox1(b) {
+    b.ch.A.items = [item('BUBBLE', 30), item('BREATHING', 60, 4), item('TIDE', 60), item('DANCE', 45, 6), item('CLIMB', 120, 10)];
+    b.ch.A.base = 24; b.ch.A.name = 'Evening A';
+    b.ch.B.items = [item('TIDE', 60), item('HEARTBEAT', 30), item('RIPPLE', 60, 3)];
+    b.ch.B.base = 18; b.ch.B.name = 'Evening B';
+  }
+  function followAll(b, leader, delta) {
+    CHS.forEach(function (ch) { b.ch[ch].follow = { box: leader.key, ch: ch, delta: delta }; b.ch[ch].items = []; b.ch[ch].status = 'stopped'; });
+  }
+  function init(nBoxes) {
+    uid = 0;
+    S = { ceiling: 200, policy: 'keep', speed: 1, seq: 0, boxes: [], apps: [{ id: '9fccd648', quiet: false, quietFor: 0, ms: 38 }],
+      session: { status: 'stopped', elapsed: 0, length: 1800 }, notice: null, view: 'box-1',
+      lib: { id: null, dur: 30, box: 'box-1', ch: 'A', level: 0 }, ov: { box: 'all', chs: 'AB', dur: 10, wf: 'SHADE', delta: 15 },
+      test: { box: null, ch: 'A', wf: 'BREATHING', level: 5 }, lastDropped: null, tickAcc: 0 };
+    var b1 = newBox({ type: '3.0', id: 'IDzSTKAL', battery: 82, appLimit: { A: 100, B: 200 }, circuit: { A: 'normal', B: 'open' } });
+    seedBox1(b1);
+    if (nBoxes >= 2) {
+      var b2 = newBox({ type: '2.0', id: 'K3vQm9Tw', battery: 64, appLimit: { A: 120, B: 120 } });
+      followAll(b2, b1, -10);
+    }
+  }
+
+  // ------------------------------------------------------------------ model
+  function box(k) { return S.boxes.filter(function (b) { return b.key === k; })[0] || null; }
+  function usable(b) { return b.connected && b.inUse; }
+  function inUseBoxes() { return S.boxes.filter(function (b) { return b.inUse; }); }
+  function liveBoxes() { return S.boxes.filter(usable); }
+  function leaderOf(c) { if (!c.follow) return null; var lb = box(c.follow.box); return lb ? { b: lb, c: lb.ch[c.follow.ch] } : null; }
+  function owner(c) { var l = leaderOf(c); return l ? l.c : c; }
+  function curItem(c) { var o = owner(c); return o.items[o.index] || null; }
+  function capOf(b, ch) { var l = b.appLimit && b.appLimit[ch]; return Math.min(S.ceiling, l > 0 ? l : S.ceiling); }
+  function baseOf(b, ch) {
+    var c = b.ch[ch], l = leaderOf(c);
+    return l ? clamp(l.c.base + c.follow.delta, 0, capOf(b, ch)) : c.base;
+  }
+  function statusOf(c) { return owner(c).status; }
+  function itemLevel(c) { var o = owner(c), it = o.items[o.index]; return it && o.status === 'playing' ? (it.level || 0) : 0; }
+  function outOf(b, ch) {
+    var c = b.ch[ch], v = baseOf(b, ch) + (statusOf(c) === 'playing' ? itemLevel(c) : 0);
+    if (c.ov) v += c.ov.delta;
+    return clamp(v, 0, capOf(b, ch));
+  }
+  function label(b, ch) { return b.name + (ch ? ' channel ' + ch : ''); }
+  function nextIndex(c) {
+    var n = c.items.length; if (!n) return null;
+    if (c.mode === 'loop') return (c.index + 1) % n;
+    if (c.mode === 'shuffle') { if (n === 1) return 0; var j; do { j = Math.floor(Math.random() * n); } while (j === c.index); return j; }
+    return c.index + 1 < n ? c.index + 1 : null;
+  }
+  function followersOf(b, ch) {
+    var out = [];
+    S.boxes.forEach(function (x) { CHS.forEach(function (k) { var f = x.ch[k].follow; if (f && f.box === b.key && f.ch === ch) out.push({ b: x, ch: k }); }); });
+    return out;
+  }
+
+  // ------------------------------------------------------------------ toast, confirm
+  var toastEl, confirmGo = null;
+  function toast(msg) { $('#toastBody').text(msg); bootstrap.Toast.getOrCreateInstance(toastEl).show(); }
+  function askConfirm(title, body, go, label) {
+    $('#confirmTitle').text(title); $('#confirmBody').text(body); $('#btnConfirmGo').text(label || 'Forget');
+    confirmGo = go; bootstrap.Modal.getOrCreateInstance($('#confirmModal')[0]).show();
+  }
+
+  // ------------------------------------------------------------------ actions
+  function zero(b) {
+    CHS.forEach(function (ch) { var c = b.ch[ch]; c.base = 0; c.status = 'stopped'; c.pos = 0; c.ov = null; });
+  }
+  function stopBox(b, quiet) {
+    zero(b);
+    if (!quiet) toast(b.name + ' stopped. Its channels are set to 0.' + (b.connected ? '' : ' It is not connected, so it stops by itself within 2 seconds.'));
+    render();
+  }
+  function stopAll(reason) {
+    S.boxes.forEach(zero);
+    S.session.status = 'stopped'; S.session.elapsed = 0;
+    var names = S.boxes.filter(function (b) { return b.inUse; }), down = S.boxes.filter(function (b) { return b.inUse && !b.connected; });
+    var msg = reason || ('Stopped. ' + names.map(function (b) { return b.name; }).join(' and ') + ' set to 0.');
+    if (!reason && down.length) msg += ' ' + down.map(function (b) { return b.name; }).join(' and ') + ' did not confirm (not connected); it stops by itself within 2 seconds.';
+    toast(msg); render();
+  }
+  function startSession() {
+    var s = S.session, any = false;
+    liveBoxes().forEach(function (b) { CHS.forEach(function (ch) {
+      var c = b.ch[ch]; if (c.follow || !c.items.length) return;
+      if (c.status === 'stopped') { c.index = 0; c.pos = 0; }
+      c.status = 'playing'; any = true;
+    }); });
+    if (!any) { toast('Nothing to play. Add waveforms to a playlist first.'); return; }
+    s.status = 'running'; render();
+  }
+  function pauseSession() {
+    liveBoxes().forEach(function (b) { CHS.forEach(function (ch) { if (b.ch[ch].status === 'playing') b.ch[ch].status = 'paused'; }); });
+    S.session.status = 'paused'; render();
+  }
+  function haltSession() {
+    S.boxes.forEach(function (b) { CHS.forEach(function (ch) { var c = b.ch[ch]; c.status = 'stopped'; c.index = 0; c.pos = 0; c.ov = null; }); });
+    S.session.status = 'stopped'; S.session.elapsed = 0; render();
+  }
+  function sessionAnyPlaying() { return S.boxes.some(function (b) { return CHS.some(function (ch) { return b.ch[ch].status === 'playing'; }); }); }
+
+  function dropBox(b) {
+    if (!b || !b.connected) return;
+    b.connected = false; b.dropped = true; b.lastSeen = 'just now'; S.lastDropped = b.key;
+    CHS.forEach(function (ch) { var c = b.ch[ch]; if (c.status === 'playing') { c.status = 'paused'; c.pos = 0; } c.ov = null; });
+    if (S.policy === 'stop') { stopAll(b.name + ' lost its Bluetooth link, so everything was stopped.'); return; }
+    var others = liveBoxes().map(function (x) { return x.name; });
+    toast(b.name + ' lost its Bluetooth link.' + (others.length ? ' ' + others.join(' and ') + ' carries on.' : ''));
+    render();
+  }
+  function returnBox(b, newId) {
+    b.connected = true; b.lastSeen = 'now';
+    if (newId) { S.notice = { kind: 'again', id: randId(), type: b.type, cand: [b.key] }; render(); return; }
+    toast(b.name + ' is back. Its channels stay paused until you press play.'); render();
+  }
+
+  // a box announces itself
+  function announce(type, id) {
+    var known = S.boxes.filter(function (b) { return b.ids.indexOf(id) >= 0; })[0];
+    if (known) { if (!known.connected) returnBox(known, false); else toast(known.name + ' is already connected.'); return; }
+    var cand = S.boxes.filter(function (b) { return !b.connected && b.type === type; }).map(function (b) { return b.key; });
+    S.notice = { kind: 'new', id: id, type: type, cand: cand }; render();
+  }
+  function adopt(how, key) {
+    var n = S.notice; if (!n) return;
+    var b;
+    if (how === 'again') {
+      b = box(key); b.ids.push(n.id); b.connected = true; b.inUse = true; b.lastSeen = 'now';
+      toast(b.name + ' is back under a new ID. Its name and settings are kept; its channels stay paused until you press play.');
+    } else {
+      var lim = n.type === '2.0' ? { A: 120, B: 120 } : { A: 200, B: 200 };
+      b = newBox({ type: n.type, id: n.id, battery: n.type === '2.0' ? 64 : 71, appLimit: lim, circuit: n.type === '3.0' ? { A: 'normal', B: 'normal' } : null, inUse: how !== 'later' });
+      var first = S.boxes.filter(function (x) { return x !== b && x.inUse && !x.ch.A.follow; })[0];
+      if (how === 'follow' && first) followAll(b, first, -10);
+      toast(how === 'later' ? b.name + ' is saved but not in use.' : b.name + ' added. Nothing plays on it until you start it.');
+    }
+    S.notice = null; if (how !== 'later') S.view = b.key; render();
+  }
+
+  // playlist editing
+  function addItem(b, ch, wf, dur, level) { b.ch[ch].items.push(item(wf, dur, level)); }
+  function stopFollowing(b, ch) {
+    var c = b.ch[ch], l = leaderOf(c); if (!l) return;
+    c.items = l.c.items.map(function (it) { return item(it.wf, it.dur, it.level); });
+    c.base = baseOf(b, ch); c.follow = null; c.status = 'stopped'; c.index = 0; c.pos = 0;
+    toast(label(b, ch) + ' now has its own copy of the list.'); render();
+  }
+  function follow(b, ch, lb, lch) {
+    var c = b.ch[ch]; c.follow = { box: lb.key, ch: lch, delta: -10 }; c.items = []; c.status = 'stopped'; c.ov = null;
+    toast(label(b, ch) + ' now follows ' + label(lb, lch) + '.'); render();
+  }
+  function setOverride(boxSel, chs, dur, wf, delta) {
+    var targets = [];
+    liveBoxes().forEach(function (b) { if (boxSel === 'all' || boxSel === b.key) (chs === 'AB' ? CHS : [chs]).forEach(function (ch) { targets.push({ b: b, ch: ch }); }); });
+    if (!targets.length) { toast('No connected box to send it to.'); return; }
+    targets.forEach(function (t) { t.b.ch[t.ch].ov = { delta: delta, wf: wf, left: dur, total: dur }; });
+    var has2 = targets.some(function (t) { return t.b.type === '2.0'; });
+    toast('Override ' + fmtDelta(delta) + ' sent to ' + targets.length + (targets.length === 1 ? ' channel' : ' channels') + '.' + (has2 ? ' The Coyote 2.0 gets the waveform converted for it.' : ''));
+    render();
+  }
+
+  // ------------------------------------------------------------------ the clock
+  function advance(c) {
+    var ni = nextIndex(c);
+    if (ni === null) { c.status = 'stopped'; c.index = 0; c.pos = 0; return false; }
+    c.index = ni; return true;
+  }
+  var lastTickAt = performance.now();
+  function tick(dt) {
+    lastTickAt = performance.now();
+    var changed = false;
+    S.boxes.forEach(function (b) {
+      if (!usable(b)) return;
+      CHS.forEach(function (ch) {
+        var c = b.ch[ch];
+        if (c.ov) { c.ov.left -= dt; if (c.ov.left <= 0) { c.ov = null; changed = true; } return; }
+        if (c.follow || c.status !== 'playing') return;
+        var it = c.items[c.index]; if (!it) { c.status = 'stopped'; changed = true; return; }
+        c.pos += dt;
+        var guard = 0;
+        while (it && c.pos >= it.dur && guard++ < 8) {
+          c.pos -= it.dur; changed = true;
+          if (!advance(c)) break;
+          it = c.items[c.index];
+        }
+      });
+    });
+    if (S.session.status === 'running') {
+      if (!sessionAnyPlaying()) { S.session.status = 'stopped'; changed = true; }
+      else { S.session.elapsed += dt; if (S.session.length && S.session.elapsed >= S.session.length) { haltSession(); toast('The session reached its length and stopped.'); return; } }
+    }
+    var a = S.apps[0];
+    if (a.quiet) { a.quietFor += dt; } else { a.quietFor = 0; }
+    if (changed) renderLists(); else paint();
+  }
+
+  // ------------------------------------------------------------------ rendering: top bar
+  function renderTop() {
+    var live = liveBoxes(), n = live.length;
+    var txt = n === 0 ? (S.boxes.length ? 'No box connected' : 'Waiting for the app') : (n === 1 ? live[0].name + ' connected' : n + ' boxes connected');
+    $('#linkStatus .txt').text(txt);
+    document.body.setAttribute('data-link', n ? 'ready' : 'attached');
+  }
+
+  // ------------------------------------------------------------------ rendering: rail
+  var CIRCUIT = { normal: ['normal', 'Connected to skin'], open: ['open', 'Open circuit'], fault: ['fault', 'Output fault'] };
+  function circuitHtml(b, ch) {
+    if (b.type === '2.0') return '<span class="fine">Circuit not reported by the 2.0</span>';
+    var s = b.circuit && b.circuit[ch], i = s && CIRCUIT[s];
+    return i ? '<span class="circuit" data-state="' + i[0] + '"><i aria-hidden="true"></i><span>' + i[1] + '</span></span>' : '';
+  }
+  function limitText(b, ch) {
+    var l = b.appLimit && b.appLimit[ch];
+    return l && l < S.ceiling ? 'App limit ' + l : '';
+  }
+  function chanFull(b, ch) {
+    var c = b.ch[ch], l = leaderOf(c), cap = capOf(b, ch), base = baseOf(b, ch);
+    var lim = limitText(b, ch);
+    return '<div class="chan' + (b.connected ? '' : ' is-down') + '" data-ch="' + ch + '" data-box="' + b.key + '">' +
+      '<div class="chan-head"><span class="chan-badge" aria-hidden="true">' + ch + '</span><span class="chan-name">Channel ' + ch + '</span>' + circuitHtml(b, ch) + '<span class="chan-set" data-set></span></div>' +
+      (lim ? '<p class="chan-limit">The app limits this channel to ' + b.appLimit[ch] + '.</p>' : '') +
+      '<div class="chan-body"><output class="chan-num num" data-level aria-label="Channel ' + ch + ' level">' + base + '</output>' +
+      '<div class="chan-ctl">' + (l
+        ? '<div class="lane-ctl"><p class="fine" style="margin:0">Follows ' + esc(label(l.b, c.follow.ch)) + '.</p>' + deltaStepper(b, ch) + '</div>'
+        : '<input type="range" class="level" min="0" max="' + cap + '" step="1" value="' + base + '" data-act="level" aria-label="Channel ' + ch + ' target level">' +
+          '<div class="chan-btns btn-group" role="group" aria-label="Fine adjust channel ' + ch + '">' +
+          [-5, -1, 1, 5].map(function (v) { return '<button type="button" class="btn btn-quiet btn-sm" data-act="bump" data-v="' + v + '">' + (v < 0 ? '−' : '+') + Math.abs(v) + '</button>'; }).join('') + '</div>') +
+      '</div></div></div>';
+  }
+  function deltaStepper(b, ch) {
+    var d = b.ch[ch].follow.delta;
+    return '<div class="dur" role="group" aria-label="Level compared with the channel it follows"><button type="button" data-act="fdelta" data-dir="-1" aria-label="Lower">&minus;</button><span>' + (d === 0 ? 'Same' : fmtDelta(d)) + '</span><button type="button" data-act="fdelta" data-dir="1" aria-label="Higher">+</button></div>';
+  }
+  function chanLane(b, ch) {
+    var c = b.ch[ch], l = leaderOf(c), cap = capOf(b, ch), base = baseOf(b, ch), lim = limitText(b, ch);
+    var sub = circuitHtml(b, ch) + (lim ? '<span class="fine">' + lim + '</span>' : '') + '<span class="fine" data-set></span>';
+    return '<div class="lane' + (l ? ' is-follow' : '') + (b.connected ? '' : ' is-down') + '" data-ch="' + ch + '" data-box="' + b.key + '">' +
+      '<span class="chan-badge" aria-hidden="true">' + ch + '</span><output class="num" data-level aria-label="' + esc(label(b, ch)) + ' level">' + base + '</output>' +
+      (l ? '<div class="lane-ctl"><span class="fine">Follows ' + esc(label(l.b, c.follow.ch)) + '</span>' + deltaStepper(b, ch) + '</div>'
+         : '<input type="range" class="level" min="0" max="' + cap + '" step="1" value="' + base + '" data-act="level" aria-label="' + esc(label(b, ch)) + ' level">') +
+      '<div class="lane-sub">' + sub + '</div></div>';
+  }
+  function boxSection(b, compact) {
+    var down = !b.connected;
+    var solo = S.boxes.length === 1;
+    var head = '<div class="box-head"><div class="grow"><h2>' + (solo ? 'Coyote ' + b.type : esc(b.name) + '<span class="tag' + (b.type === '2.0' ? ' t2' : '') + '">Coyote ' + b.type + '</span>') + '</h2>' +
+      '<p class="fine" style="margin:2px 0 0">' + (down ? '<span class="circuit" data-state="fault"><i aria-hidden="true"></i><span>Not connected</span></span>' : (solo ? 'Connected through app ' : 'App ') + b.app) + '</p></div>' +
+      (compact ? '<button type="button" class="btn btn-stop btn-sm" data-act="stopbox" data-box="' + b.key + '" title="Stop ' + esc(b.name) + ' only">' + icon('i-stop') + '<span>Stop</span></button>' : '') + '</div>';
+    var meta = b.battery != null && !down ? '<div class="box-meta"><div class="battery"><div class="battery-bar"><i style="width:' + b.battery + '%"></i></div><span>' + b.battery + '%</span></div></div>' : '';
+    var body = CHS.map(function (ch) { return compact ? chanLane(b, ch) : chanFull(b, ch); }).join('');
+    var note = down ? '<p class="fine rail-note">Its channels are paused and nothing is sent to it.' + (S.policy === 'keep' ? '' : '') + '</p>' : '';
+    var test = b.type === '2.0' && !down ? '<p class="fine rail-note"><button type="button" class="link-btn" data-act="test" data-box="' + b.key + '">Try a waveform on this box</button> before a session. Waveforms are converted for the 2.0.</p>' : '';
+    return '<section class="rail-sec box-sec' + (down ? ' is-down' : '') + '" data-box="' + b.key + '" aria-label="' + esc(b.name) + '">' + head + meta + (compact ? '' : '<div style="margin-top:6px"></div>') + body + note + test + '</section>';
+  }
+  function appSection() {
+    var a = S.apps[0], quiet = a.quiet && a.quietFor >= PING_QUIET_AFTER;
+    var nb = S.boxes.filter(function (b) { return b.connected; }).length;
+    var ping = quiet ? '<span class="circuit" data-state="open"><i aria-hidden="true"></i><span>No reply for ' + Math.round(a.quietFor) + ' s</span></span>'
+      : '<span class="circuit" data-state="normal"><i aria-hidden="true"></i><span>Reply ' + a.ms + ' ms</span></span>';
+    return '<section class="rail-sec" aria-labelledby="appT"><div class="device-head"><div><h2 id="appT">DG-LAB app</h2><p class="fine">App ' + a.id + ', ' + nb + (nb === 1 ? ' box' : ' boxes') + '</p></div>' +
+      '<button type="button" class="btn btn-quiet btn-sm" data-act="addbox">Add a box</button></div><p class="app-row" id="appPing">' + ping + '</p></section>';
+  }
+  function renderRail() {
+    var shown = S.boxes.filter(function (b) { return b.inUse; });
+    var compact = shown.length > 1;
+    var html = appSection();
+    if (!S.boxes.length) html += '<section class="rail-sec"><h2>Pair the DG-LAB app</h2><p class="fine">Waiting for the app to scan.</p></section>';
+    shown.forEach(function (b) { html += boxSection(b, compact); });
+    var off = S.boxes.filter(function (b) { return !b.inUse && b.connected; });
+    if (off.length) html += '<section class="rail-sec"><p class="fine" style="margin:0">' + off.map(function (b) { return esc(b.name); }).join(' and ') + (off.length === 1 ? ' is' : ' are') + ' connected but not in use. <button type="button" class="link-btn" data-act="settings">Settings</button></p></section>';
+    $('#rail').html(html);
+    $('#rail input.level').each(function () { setFill(this); });
+    paintRail();
+  }
+  function paintRail() {
+    var a = S.apps[0], quiet = a.quiet && a.quietFor >= PING_QUIET_AFTER;
+    $('#appPing').html(quiet ? '<span class="circuit" data-state="open"><i aria-hidden="true"></i><span>No reply for ' + Math.round(a.quietFor) + ' s</span></span>' : '<span class="circuit" data-state="normal"><i aria-hidden="true"></i><span>Reply ' + a.ms + ' ms</span></span>');
+    $('#rail [data-box][data-ch]').each(function () {
+      var b = box($(this).data('box')), ch = $(this).data('ch'); if (!b) return;
+      var c = b.ch[ch], out = outOf(b, ch), base = baseOf(b, ch), st = statusOf(c), cap = '';
+      if (c.ov) cap = 'Override ' + fmtDelta(c.ov.delta) + ', output now ' + out;
+      else if (st === 'playing' && b.connected) cap = 'Output now ' + out + (itemLevel(c) ? ', ' + fmtLevel(itemLevel(c)) + ' from base' : '');
+      $(this).find('[data-level]').text(base);
+      $(this).find('[data-set]').text(cap);
+    });
+  }
+
+  // ------------------------------------------------------------------ rendering: workspace
+  function noticeHtml() {
+    var n = S.notice; if (!n) return '';
+    var first = S.boxes.filter(function (x) { return x.inUse && !x.ch.A.follow; })[0];
+    var title = n.kind === 'again' ? 'A saved box came back with a new ID' : 'A new box connected: Coyote ' + n.type;
+    var cand = n.cand.map(box).filter(Boolean);
+    var sub = n.kind === 'again'
+      ? 'The app now calls ' + esc(cand[0].name) + ' by a different ID (' + n.id + '). Keep its name and settings?'
+      : 'Through app ' + S.apps[0].id + ', ID ' + n.id + '. ' + (n.type === '2.0' ? 'Its channels are held to the server’s max intensity until the app reports its own limit. ' : '') + 'Nothing plays on it until you say so.' +
+        (cand.length ? ' If it is a box you have used before, say so to keep its name and settings.' : '');
+    var acts = '';
+    if (n.kind === 'again') acts = '<button type="button" class="btn btn-ink btn-sm" data-act="adopt" data-how="again" data-key="' + cand[0].key + '">Yes, it is ' + esc(cand[0].name) + '</button><button type="button" class="btn btn-quiet btn-sm" data-act="adopt" data-how="new">No, it is a new box</button>';
+    else {
+      if (first) acts += '<button type="button" class="btn btn-ink btn-sm" data-act="adopt" data-how="follow">Use it, follow ' + esc(first.name) + '</button>';
+      acts += '<button type="button" class="btn ' + (first ? 'btn-quiet' : 'btn-ink') + ' btn-sm" data-act="adopt" data-how="own">Use it on its own</button>';
+      cand.forEach(function (c) { acts += '<button type="button" class="btn btn-quiet btn-sm" data-act="adopt" data-how="again" data-key="' + c.key + '">It is ' + esc(c.name) + ' again</button>'; });
+      acts += '<button type="button" class="btn btn-quiet btn-sm" data-act="adopt" data-how="later">Not now</button>';
+    }
+    return '<div class="callout" role="alert"><div><b>' + title + '</b><p class="fine">' + sub + '</p></div><div class="acts">' + acts + '</div></div>';
+  }
+  function downBanner() {
+    var d = S.boxes.filter(function (b) { return b.inUse && !b.connected; });
+    if (!d.length) return '';
+    return '<div class="info bad"><b>' + d.map(function (b) { return esc(b.name); }).join(' and ') + (d.length === 1 ? ' has' : ' have') + ' lost the Bluetooth link.</b> Its channels are paused and nothing is sent to it. When it comes back it stays paused until you press play.</div>';
+  }
+  function tileHtml(b, ch, many) {
+    var c = b.ch[ch], o = owner(c), it = curItem(c), wf = it && wfById[it.wf], st = statusOf(c), l = leaderOf(c);
+    var title = 'Nothing queued', meta = '', pct = 0, status = 'Stopped', time = fmt(0);
+    if (!b.connected) { status = 'Not connected'; title = 'Paused'; meta = 'Nothing is sent to this box.'; }
+    else {
+      if (st === 'playing') status = 'Playing'; else if (st === 'paused') status = 'Paused';
+      if (wf) {
+        title = wf.name; pct = Math.min(100, 100 * o.pos / it.dur); time = fmt(Math.max(0, it.dur - o.pos));
+        var ni = nextIndex(o), nxt = ni === null ? 'Last item.' : ni === o.index ? 'Repeats this item.' : 'Next: ' + wfById[o.items[ni].wf].name + '.';
+        meta = (l ? 'Follows ' + esc(label(l.b, c.follow.ch)) + ', ' + fmtDelta(c.follow.delta) + '. ' : 'Item ' + (o.index + 1) + ' of ' + o.items.length + '. ') + (st === 'stopped' ? '' : nxt);
+      } else if (l) meta = 'Follows ' + esc(label(l.b, c.follow.ch)) + ', which has no items yet.';
+      if (c.ov) { title = 'Override ' + fmtDelta(c.ov.delta); status = 'Override'; meta = wfById[c.ov.wf].name + ', ' + Math.ceil(c.ov.left) + ' s left. The playlist waits.'; pct = 100 * (1 - c.ov.left / c.ov.total); time = fmt(c.ov.left); }
+    }
+    return '<div class="now-ch' + (c.ov ? ' is-override' : '') + '" data-ch="' + ch + '" data-box="' + b.key + '"><div class="now-top"><span class="chan-badge" aria-hidden="true">' + ch + '</span>' +
+      (many ? '<span class="who">' + esc(b.name) + '</span>' : '') + '<span class="now-status">' + status + '</span><span class="now-time num">' + time + '</span></div>' +
+      '<h2 class="now-title">' + esc(title) + '</h2><p class="now-meta">' + meta + '</p><div class="bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div></div>';
+  }
+  function sessionHtml() {
+    var s = S.session, shown = S.boxes.filter(function (b) { return b.inUse; }), many = shown.length > 1;
+    var tiles = shown.map(function (b) { return CHS.map(function (ch) { return tileHtml(b, ch, many); }).join(''); }).join('');
+    var running = s.status === 'running';
+    var rows = shown.length * 2;
+    return '<section class="panel now" id="nowPlaying" aria-labelledby="sessTitle"><div class="sess-head"><div class="sess-id"><h2 id="sessTitle">Session</h2><p class="fine">Not saved</p></div>' +
+      '<div class="sess-ctl"><div class="sess-len"><span class="ov-label" id="sessLenLabel">Length</span><div class="dur dur-wide" role="group" aria-labelledby="sessLenLabel"><button type="button" data-act="slen" data-dir="-1" aria-label="Shorter">&minus;</button><span>' + (s.length ? fmtLong(s.length) : 'Until stopped') + '</span><button type="button" data-act="slen" data-dir="1" aria-label="Longer">+</button></div></div></div></div>' +
+      '<div class="now-grid" id="nowGrid">' + tiles + '</div>' +
+      '<div class="scope-wrap scope-rows"><canvas id="scope" height="' + (rows * 42 + 12) + '" aria-label="Upcoming waveform on every channel" role="img"></canvas></div>' +
+      '<div class="transport"><div class="transport-btns"><button type="button" class="btn btn-ink btn-play" data-act="splay">' + icon(running ? 'i-pause' : 'i-play') + '<span>' + (running ? 'Pause session' : (s.status === 'paused' ? 'Resume session' : 'Start session')) + '</span></button>' +
+      '<button type="button" class="btn btn-quiet btn-icon btn-lg-icon" data-act="shalt" aria-label="Stop the session and return to the start" title="Stop the session and return to the start">' + icon('i-stop') + '</button></div>' +
+      '<div class="sess-run"><div class="sess-run-top"><span class="sess-status" id="sessStatus"></span><span class="num sess-clock" id="sessClock">0:00</span></div><div class="bar" aria-hidden="true"><i id="sessBar" style="width:0"></i></div>' +
+      '<p class="fine" id="npNote">The session runs every channel that has a playlist, on every box in use.</p></div></div></section>';
+  }
+  function overrideHtml() {
+    var o = S.ov, live = inUseBoxes(), many = live.length > 1;
+    var boxSeg = many ? '<div class="ov-field"><span class="ov-label" id="ovBL">Boxes</span><div class="seg" role="group" aria-labelledby="ovBL">' +
+      live.map(function (b) { return '<button type="button" data-ovbox="' + b.key + '"' + (o.box === b.key ? ' class="on"' : '') + '>' + esc(b.name) + '</button>'; }).join('') +
+      '<button type="button" data-ovbox="all"' + (o.box === 'all' ? ' class="on"' : '') + '>All</button></div></div>' : '';
+    var chSeg = '<div class="ov-field"><span class="ov-label" id="ovCL">Channels</span><div class="seg" role="group" aria-labelledby="ovCL">' +
+      ['A', 'B', 'AB'].map(function (k) { return '<button type="button" data-ovch="' + k + '"' + (o.chs === k ? ' class="on"' : '') + '>' + (k === 'AB' ? 'A+B' : k) + '</button>'; }).join('') + '</div></div>';
+    var active = [];
+    S.boxes.forEach(function (b) { CHS.forEach(function (ch) { var c = b.ch[ch]; if (c.ov) active.push({ b: b, ch: ch, c: c }); }); });
+    var tgt = live.filter(usable).filter(function (b) { return o.box === 'all' || o.box === b.key; });
+    var has2 = tgt.some(function (b) { return b.type === '2.0'; });
+    var summary = (o.delta < 0 ? 'Removes ' : 'Adds ') + Math.abs(o.delta) + ' ' + (o.delta < 0 ? 'from' : 'to') + ' ' + (o.chs === 'AB' ? 'channels A and B' : 'channel ' + o.chs) + (many ? ' on ' + (o.box === 'all' ? 'every box' : esc(box(o.box).name)) : '') + ' for ' + fmtLong(o.dur) + ' using ' + wfById[o.wf].name + '.' + (has2 ? ' The Coyote 2.0 gets the waveform converted for it.' : '');
+    return '<section class="panel override" id="override" aria-labelledby="ovT"><div class="ov-head"><div><h2 id="ovT">Override</h2><p class="fine">Temporarily add to or remove from a channel’s level for a set time. The playlist waits and picks up where it left off.</p></div></div>' +
+      '<div class="ov-grid">' + boxSeg + chSeg +
+      '<div class="ov-field"><span class="ov-label" id="ovDL">Duration</span><div class="dur" role="group" aria-labelledby="ovDL"><button type="button" data-ovdur="-1" aria-label="Shorter">&minus;</button><span>' + fmt(o.dur) + '</span><button type="button" data-ovdur="1" aria-label="Longer">+</button></div></div>' +
+      '<div class="ov-field ov-wave"><label class="ov-label" for="ovWave">Waveform</label><select id="ovWave" class="form-select">' + WF.map(function (w) { return '<option value="' + w.id + '"' + (w.id === o.wf ? ' selected' : '') + '>' + w.name + '</option>'; }).join('') + '</select></div>' +
+      '<div class="ov-field ov-strength"><label class="ov-label" for="ovStrength">Change to the level</label><div class="ov-strength-row"><input type="range" class="level signed" id="ovStrength" min="-60" max="60" step="1" value="' + o.delta + '"><output class="num" id="ovStrengthNum">' + fmtDelta(o.delta) + '</output></div>' +
+      '<div class="chan-btns btn-group" role="group" aria-label="Fine adjust the change">' + [-5, -1, 1, 5].map(function (v) { return '<button type="button" class="btn btn-quiet btn-sm" data-ovbump="' + v + '">' + (v < 0 ? '−' : '+') + Math.abs(v) + '</button>'; }).join('') + '</div></div></div>' +
+      '<div class="ov-foot"><button type="button" class="btn btn-ink" data-act="ovsend">Send override</button><p class="fine ov-summary" id="ovSummary">' + summary + '</p></div>' +
+      (active.length ? '<ul class="ov-active">' + active.map(function (a) { return '<li data-ch="' + a.ch + '"><span class="chan-badge" aria-hidden="true">' + a.ch + '</span><span class="ov-active-text">' + esc(a.b.name) + ': ' + fmtDelta(a.c.ov.delta) + ', ' + wfById[a.c.ov.wf].name + ', ' + Math.ceil(a.c.ov.left) + ' s left</span><button type="button" class="btn btn-quiet btn-sm" data-act="ovcancel" data-box="' + a.b.key + '" data-ch="' + a.ch + '">Cancel</button></li>'; }).join('') + '</ul>' : '') + '</section>';
+  }
+  function rowHtml(b, ch, c, it, i, readonly) {
+    var wf = wfById[it.wf]; if (!wf) return '';
+    var o = owner(c), base = baseOf(b, ch), eff = clamp(base + (it.level || 0), 0, capOf(b, ch));
+    var st = o.status, active = st !== 'stopped' && i === o.index;
+    var cls = 'pl-row' + (active ? ' is-active' : '') + (active && st === 'playing' ? ' is-playing' : '') + (active && st === 'paused' ? ' is-paused' : '');
+    var conv = b.type === '2.0' ? ', converted for the 2.0' : '';
+    var ctl = readonly ? '<div class="pl-steps"><span class="fine">' + fmtLevel(it.level || 0) + ', ' + fmt(it.dur) + '</span></div><span></span>' :
+      '<div class="pl-steps"><div class="dur lvl" role="group" aria-label="Level of ' + esc(wf.name) + ' relative to the base level"><button type="button" data-act="lvl" data-dir="-1" aria-label="Lower">&minus;</button><span>' + fmtLevel(it.level || 0) + '</span><button type="button" data-act="lvl" data-dir="1" aria-label="Higher">+</button></div>' +
+      '<div class="dur" role="group" aria-label="Duration of ' + esc(wf.name) + '"><button type="button" data-act="dur" data-dir="-1" aria-label="Shorter">&minus;</button><span>' + fmt(it.dur) + '</span><button type="button" data-act="dur" data-dir="1" aria-label="Longer">+</button></div></div>' +
+      '<button type="button" class="pl-del" data-act="del" aria-label="Remove ' + esc(wf.name) + '">' + icon('i-x') + '</button>';
+    return '<li class="' + cls + '" data-id="' + it.id + '" data-index="' + i + '"><div class="pl-order">' +
+      (readonly ? '' : '<button type="button" class="pl-move" data-act="up" aria-label="Move ' + esc(wf.name) + ' up"' + (i === 0 ? ' disabled' : '') + '>' + icon('i-up') + '</button><button type="button" class="pl-move" data-act="down" aria-label="Move ' + esc(wf.name) + ' down"' + (i === o.items.length - 1 ? ' disabled' : '') + '>' + icon('i-down') + '</button>') + '</div>' +
+      '<button type="button" class="pl-idx" data-act="playat" aria-label="Play ' + esc(wf.name) + '"' + (readonly ? ' disabled' : '') + '><span class="n">' + (i + 1) + '</span>' + icon('i-play').replace('class="icon"', 'class="icon ico-play"') + icon('i-pause').replace('class="icon"', 'class="icon ico-pause"') + '<span class="eq" aria-hidden="true"><i></i><i></i><i></i></span></button>' +
+      '<div class="pl-name"><strong>' + esc(wf.name) + '</strong><span class="pl-meta">Level ' + eff + ', ' + wf.loop.toFixed(1) + ' s loop' + conv + '</span></div>' +
+      '<div class="pl-strip"><svg viewBox="0 0 240 32" preserveAspectRatio="none" aria-hidden="true"><path d="' + Wave.area(wf, it.dur, 240, 32, eff <= 0 ? 0 : 0.3 + 0.7 * Math.min(1, eff / 100)) + '"/></svg><i class="pl-prog"></i></div>' + ctl + '</li>';
+  }
+  function panelHtml(b, ch) {
+    var c = b.ch[ch], l = leaderOf(c), o = owner(c), items = o.items, total = items.reduce(function (a, it) { return a + it.dur; }, 0);
+    var many = S.boxes.filter(function (x) { return x.inUse; }).length > 1;
+    var title = (many ? esc(b.name) + ' ' : '') + 'Channel ' + ch + ' playlist';
+    var sum = l ? 'Follows ' + esc(label(l.b, c.follow.ch)) + ' at ' + fmtDelta(c.follow.delta) + '. ' + (items.length ? count(items.length) + ', ' + fmtLong(total) : 'No items') : (c.name ? '<span class="pl-loaded">' + esc(c.name) + '</span>. ' : (items.length ? 'Not saved. ' : '')) + (items.length ? count(items.length) + ', ' + fmtLong(total) : 'No items');
+    var tb = function (t, ic, lab) { return '<button type="button" class="btn ' + (t === 'play' ? 'btn-ink' : 'btn-quiet') + ' btn-sm-icon" data-t="' + t + '" aria-label="' + lab + '" title="' + lab + '"' + (l || !b.connected ? ' disabled' : '') + '>' + icon(ic) + '</button>'; };
+    var st = c.status;
+    var others = [];
+    S.boxes.forEach(function (x) { if (x === b || !x.inUse) return; CHS.forEach(function (k) { if (!x.ch[k].follow) others.push({ b: x, ch: k }); }); });
+    var followBtn = !l && others.length ? '<div class="dropdown"><button type="button" class="btn btn-quiet btn-sm dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">Follow…</button><ul class="dropdown-menu">' +
+      others.map(function (x) { return '<li><button type="button" class="dropdown-item" data-act="follow" data-lbox="' + x.b.key + '" data-lch="' + x.ch + '">' + esc(label(x.b, x.ch)) + '</button></li>'; }).join('') + '</ul></div>' : '';
+    var head = '<div class="plist-head"><div class="plist-id"><span class="chan-badge" aria-hidden="true">' + ch + '</span><div><h2>' + title + '</h2><p class="fine pl-summary">' + sum + '</p></div></div><div class="plist-actions">' + followBtn +
+      (l ? '' : '<button type="button" class="btn btn-quiet btn-sm" data-act="clear"' + (items.length ? '' : ' disabled') + '>Clear</button><button type="button" class="btn btn-ink btn-sm" data-act="addwf">' + icon('i-plus') + '<span>Add waveform</span></button>') + '</div></div>';
+    var bar = '<div class="pl-bar"><div class="pl-transport" role="group" aria-label="Transport">' + tb('prev', 'i-prev', 'Previous item') +
+      '<button type="button" class="btn ' + 'btn-ink' + ' btn-sm-icon" data-t="play" aria-label="' + (st === 'playing' ? 'Pause' : 'Play') + '" title="' + (st === 'playing' ? 'Pause' : 'Play') + '"' + (l || !b.connected ? ' disabled' : '') + '>' + icon(st === 'playing' ? 'i-pause' : 'i-play') + '</button>' +
+      tb('next', 'i-next', 'Next item') + tb('halt', 'i-stop', 'Stop and return to the start') + '</div>' +
+      '<div class="seg mode-seg" role="group" aria-label="Play order">' + ['once', 'loop', 'shuffle'].map(function (m) { return '<button type="button" data-mode="' + m + '"' + (o.mode === m ? ' class="on"' : '') + (l ? ' disabled' : '') + '>' + m[0].toUpperCase() + m.slice(1) + '</button>'; }).join('') + '</div></div>';
+    var list = items.length ? '<ol class="pl-list">' + items.map(function (it, i) { return rowHtml(b, ch, c, it, i, !!l); }).join('') + '</ol>'
+      : '<div class="pl-empty"><p><strong>' + (l ? esc(label(l.b, c.follow.ch)) + ' has no waveforms yet.' : 'Channel ' + ch + ' has no waveforms.') + '</strong></p><p>' + (l ? 'Add some to the channel it follows.' : 'Pick waveforms from the library, or follow another channel.') + '</p>' + (l ? '' : '<button type="button" class="btn btn-ink" data-act="addwf">' + icon('i-plus') + '<span>Add waveform</span></button>') + '</div>';
+    var note = l ? '<div class="pl-note"><span class="grow">This list belongs to ' + esc(label(l.b, c.follow.ch)) + '. Change it there and both change. This channel runs it at ' + fmtDelta(c.follow.delta) + '.</span>' + deltaStepper(b, ch) + '<button type="button" class="btn btn-quiet btn-sm" data-act="openlead" data-lbox="' + l.b.key + '">Open ' + esc(label(l.b, c.follow.ch)) + '</button><button type="button" class="btn btn-quiet btn-sm" data-act="unfollow">Stop following</button></div>' : '';
+    var fol = !l ? followersOf(b, ch) : [];
+    var fnote = fol.length ? '<div class="pl-note"><span class="grow">' + fol.map(function (f) { return esc(label(f.b, f.ch)); }).join(' and ') + ' follow' + (fol.length === 1 ? 's' : '') + ' this list.</span></div>' : '';
+    return '<section class="panel plist" data-ch="' + ch + '" data-box="' + b.key + '">' + head + bar + note + fnote + list + '</section>';
+  }
+  function playlistsHtml() {
+    var shown = S.boxes.filter(function (b) { return b.inUse; });
+    if (!shown.length) return '';
+    var cur = box(S.view); if (!cur || !cur.inUse) { cur = shown[0]; S.view = cur.key; }
+    var bar = shown.length > 1 ? '<div class="view-bar"><h2>Playlists</h2><div class="seg" role="group" aria-label="Box">' + shown.map(function (b) { return '<button type="button" data-view="' + b.key + '"' + (b.key === cur.key ? ' class="on"' : '') + '>' + esc(b.name) + (b.type === '2.0' ? ' (2.0)' : '') + '</button>'; }).join('') + '</div></div>' : '';
+    return bar + CHS.map(function (ch) { return panelHtml(cur, ch); }).join('');
+  }
+  function renderLists() { $('#playlists').html(playlistsHtml()); renderNow(); paint(); }
+  function renderNow() {
+    var shown = S.boxes.filter(function (b) { return b.inUse; }), many = shown.length > 1;
+    $('#nowGrid').html(shown.map(function (b) { return CHS.map(function (ch) { return tileHtml(b, ch, many); }).join(''); }).join(''));
+  }
+  function renderWorkspace() {
+    $('#workspace').html('<div id="noticeZone">' + noticeHtml() + '</div><div id="downZone">' + downBanner() + '</div>' + sessionHtml() + overrideHtml() + '<div class="playlists" id="playlists"></div>');
+    renderLists();
+  }
+  function render() { renderTop(); renderRail(); renderWorkspace(); }
+
+  // ------------------------------------------------------------------ painting that changes every tick
+  function paint() {
+    paintRail();
+    var s = S.session;
+    $('#sessStatus').text(s.status === 'running' ? 'Running' : s.status === 'paused' ? 'Paused' : 'Not started');
+    $('#sessClock').text(fmtClock(s.elapsed) + (s.length ? ' / ' + fmtClock(s.length) : ''));
+    $('#sessBar').css('width', (s.length ? Math.min(100, 100 * s.elapsed / s.length) : 0) + '%');
+    $('#nowGrid .now-ch').each(function () {
+      var b = box($(this).data('box')), ch = $(this).data('ch'); if (!b) return;
+      var c = b.ch[ch], o = owner(c), it = curItem(c), t = tileHtml(b, ch, S.boxes.filter(function (x) { return x.inUse; }).length > 1);
+      var $n = $(t); $(this).html($n.html()).toggleClass('is-override', !!c.ov);
+    });
+    $('#playlists .plist').each(function () {
+      var b = box($(this).data('box')), ch = $(this).data('ch'); if (!b) return;
+      var c = b.ch[ch], o = owner(c), st = o.status;
+      $(this).find('.pl-row').each(function () {
+        var i = +$(this).data('index'), active = st !== 'stopped' && i === o.index;
+        $(this).toggleClass('is-active', active).toggleClass('is-playing', active && st === 'playing').toggleClass('is-paused', active && st === 'paused');
+        var it = o.items[i];
+        $(this).find('.pl-prog').css('width', active && it ? Math.min(100, 100 * o.pos / it.dur) + '%' : '0');
+      });
+      $(this).find('[data-t="play"]').attr('aria-label', st === 'playing' ? 'Pause' : 'Play').html(icon(st === 'playing' ? 'i-pause' : 'i-play'));
+    });
+    $('#ovActive .ov-active-text').length;
+  }
+  function drawScope() {
+    var cv = document.getElementById('scope'); if (!cv) return;
+    var shown = S.boxes.filter(function (b) { return b.inUse; }), rows = [];
+    shown.forEach(function (b) { CHS.forEach(function (ch) { rows.push({ b: b, ch: ch }); }); });
+    var dpr = window.devicePixelRatio || 1, W = cv.clientWidth, rh = 42, H = rows.length * rh + 12;
+    if (!W) return;
+    cv.style.height = H + 'px';
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    var g = cv.getContext('2d'), cs = getComputedStyle(document.documentElement);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    g.fillStyle = cs.getPropertyValue('--scope-bg').trim() || '#0f1d22'; g.fillRect(0, 0, W, H);
+    var left = 78, span = 8, many = shown.length > 1;
+    rows.forEach(function (r, k) {
+      var c = r.b.ch[r.ch], y0 = 6 + k * rh, h = rh - 8, col = cs.getPropertyValue(r.ch === 'A' ? '--scope-A' : '--scope-B').trim() || '#4cc3cc';
+      g.fillStyle = col; g.globalAlpha = 0.9; g.fillRect(10, y0 + 6, 20, 20);
+      g.globalAlpha = 1; g.fillStyle = '#06161a'; g.font = '700 11px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(r.ch, 20, y0 + 20);
+      g.textAlign = 'left'; g.fillStyle = cs.getPropertyValue('--scope-ink').trim() || '#b9cdd0'; g.font = '600 11px system-ui, sans-serif';
+      g.fillText(many ? r.b.name : '', 36, y0 + 20);
+      g.strokeStyle = 'rgba(255,255,255,0.07)'; g.beginPath(); g.moveTo(left, y0 + h); g.lineTo(W - 8, y0 + h); g.stroke();
+      if (!r.b.connected) { g.fillStyle = cs.getPropertyValue('--scope-ink').trim(); g.globalAlpha = 0.6; g.fillText('Not connected', left + 6, y0 + h / 2 + 4); g.globalAlpha = 1; return; }
+      var st = statusOf(c), o = owner(c), wf, amp, base, t0;
+      var extra = Math.min(0.3, (performance.now() - lastTickAt) / 1000) * S.speed;
+      if (c.ov) { wf = wfById[c.ov.wf]; amp = outOf(r.b, r.ch) / 100; t0 = c.ov.total - c.ov.left + extra; }
+      else { var it = curItem(c); if (!it || st === 'stopped') return; wf = wfById[it.wf]; amp = outOf(r.b, r.ch) / 100; t0 = o.pos + (st === 'playing' ? extra : 0); }
+      amp = amp <= 0 ? 0 : 0.3 + 0.7 * Math.min(1, amp);
+      g.fillStyle = col; g.globalAlpha = st === 'paused' ? 0.35 : 0.95;
+      var cw = W - 8 - left;
+      for (var x = 0; x < cw; x += 1) { var v = Wave.at(wf, t0 + (x / cw) * span) * amp; g.fillRect(left + x, y0 + h - v * h, 1, v * h); }
+      g.globalAlpha = 1;
+      g.fillStyle = cs.getPropertyValue('--scope-ink').trim(); g.fillRect(left, y0, 1, h);
+    });
+  }
+
+  // ------------------------------------------------------------------ library
+  function renderLibrary(filter) {
+    var f = (filter || '').trim().toLowerCase();
+    var list = WF.filter(function (w) { return !f || w.name.toLowerCase().indexOf(f) >= 0; });
+    $('#libNone').prop('hidden', !!list.length);
+    $('#libGrid').html(list.map(function (w) {
+      var win = Math.min(8.2, Math.max(2, w.loop));
+      return '<button type="button" class="wf-tile" role="option" data-id="' + w.id + '" aria-selected="' + (S.lib.id === w.id) + '"><span class="spark"><svg viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true"><path d="' + Wave.area(w, win, 120, 24) + '"/></svg></span><strong>' + esc(w.name) + '</strong><small>Repeats every ' + w.loop.toFixed(1) + ' s</small></button>';
+    }).join(''));
+  }
+  function renderLibFoot() {
+    var L = S.lib, b = box(L.box) || S.boxes[0], w = L.id && wfById[L.id];
+    var seg = ['A', 'B', 'AB'].map(function (k) { return '<button type="button" data-ch="' + k + '"' + (L.ch === k ? ' class="on"' : '') + '>' + (k === 'AB' ? 'A+B' : k) + '</button>'; }).join('');
+    $('#libSeg').html(seg);
+    $('#libTitle').text('Waveform library' + (S.boxes.filter(function (x) { return x.inUse; }).length > 1 ? ' for ' + b.name : ''));
+    var where = (L.ch === 'AB' ? 'both channels' : 'channel ' + L.ch) + (S.boxes.filter(function (x) { return x.inUse; }).length > 1 ? ' of ' + b.name : '');
+    $('#libPick').toggleClass('is-empty', !w).text(w ? w.name + ' for ' + fmtLong(L.dur) + ' on ' + where + ', ' + (L.level ? fmtLevel(L.level).toLowerCase() + ' from the base level' : 'at the base level') : 'Select a waveform to add it.');
+    $('#btnLibAdd').prop('disabled', !w);
+    $('#libLevel span').text(fmtLevel(L.level));
+    $('#durChips button').each(function () { $(this).toggleClass('on', +$(this).data('dur') === L.dur); });
+  }
+
+  // ------------------------------------------------------------------ settings
+  function followOptions(b) {
+    var cur = b.ch.A.follow ? b.ch.A.follow.box : '';
+    var opts = '<option value=""' + (cur ? '' : ' selected') + '>Own lists</option>';
+    S.boxes.forEach(function (x) { if (x === b || x.ch.A.follow || x.ch.B.follow) return; opts += '<option value="' + x.key + '"' + (cur === x.key ? ' selected' : '') + '>Follows ' + esc(x.name) + '</option>'; });
+    return opts;
+  }
+  function renderSettings() {
+    var cards = S.boxes.map(function (b) {
+      var st = b.connected ? 'Connected' : (b.dropped || b.lastSeen !== 'now' ? 'Last seen ' + b.lastSeen : 'Not connected');
+      var cap = b.appLimit ? 'Max ' + b.appLimit.A + ' / ' + b.appLimit.B : 'Max not reported';
+      return '<div class="bx-card' + (b.connected ? '' : ' dim') + '" data-box="' + b.key + '"><div class="bx-row"><input class="form-control form-control-sm" value="' + esc(b.name) + '" data-act="rename" maxlength="24" aria-label="Name of ' + esc(b.name) + '">' +
+        '<span class="tag' + (b.type === '2.0' ? ' t2' : '') + '">Coyote ' + b.type + '</span>' +
+        '<div class="form-check form-switch mb-0 ms-auto"><input class="form-check-input" type="checkbox" role="switch" id="use-' + b.key + '" data-act="inuse"' + (b.inUse ? ' checked' : '') + '><label class="form-check-label" for="use-' + b.key + '">In use</label></div></div>' +
+        '<p class="fine">Box ID <code>' + esc(b.ids[b.ids.length - 1]) + '</code>' + (b.ids.length > 1 ? ' (earlier: ' + b.ids.slice(0, -1).map(esc).join(', ') + ')' : '') + '. ' + st + '. ' + cap + '.</p>' +
+        '<div class="bx-row"><select class="form-select form-select-sm" data-act="followbox" aria-label="Lists for ' + esc(b.name) + '">' + followOptions(b) + '</select>' +
+        '<button type="button" class="btn btn-quiet btn-sm" data-act="forget"' + (b.connected ? ' disabled title="Disconnect it first"' : '') + '>Forget</button></div></div>';
+    }).join('');
+    $('#settingsBody').html(
+      '<section class="set-sec"><h3>Saved boxes</h3><p class="fine">Every box you have used is kept here with its name and settings, so it comes back as itself when it reconnects. A box that is not connected is dimmed. A box you switch off stays connected but nothing is sent to it.</p>' + (cards || '<p class="fine">No boxes yet.</p>') + '</section>' +
+      '<section class="set-sec"><h3>If a box drops</h3><label class="opt-line' + (S.policy === 'keep' ? ' on' : '') + '"><input type="radio" name="policy" value="keep"' + (S.policy === 'keep' ? ' checked' : '') + '><b>Keep the others going</b><span class="fine">Only the box that dropped pauses. It stays paused when it comes back, until you press play.</span></label>' +
+      '<label class="opt-line' + (S.policy === 'stop' ? ' on' : '') + '"><input type="radio" name="policy" value="stop"' + (S.policy === 'stop' ? ' checked' : '') + '><b>Stop everything</b><span class="fine">Every box stops and the session ends. Choose this when the boxes belong together.</span></label></section>' +
+      '<section class="set-sec"><h3>Max intensity</h3><p class="fine">No level goes above this on any box. Each box has its own limit as well, set in the DG-LAB app, and the lower of the two applies.</p><div class="set-max"><input type="range" class="level" id="setMax" min="1" max="200" value="' + S.ceiling + '" aria-label="Max intensity"><output class="num" id="setMaxNum">' + S.ceiling + '</output></div></section>' +
+      '<section class="set-sec"><h3>Appearance</h3><div class="seg" id="setTheme" role="group" aria-label="Theme">' + ['system', 'light', 'dark'].map(function (t) { return '<button type="button" data-theme="' + t + '"' + (themePref === t ? ' class="on"' : '') + '>' + t[0].toUpperCase() + t.slice(1) + '</button>'; }).join('') + '</div></section>');
+    $('#setMax').each(function () { setFill(this); });
+  }
+  function openSettings() { renderSettings(); bootstrap.Modal.getOrCreateInstance($('#settingsModal')[0]).show(); }
+
+  // ------------------------------------------------------------------ try a waveform
+  function openTest(key) {
+    var twos = liveBoxes(); if (!twos.length) { toast('No box is connected.'); return; }
+    S.test.box = key || (twos.filter(function (b) { return b.type === '2.0'; })[0] || twos[0]).key;
+    renderTest(); bootstrap.Modal.getOrCreateInstance($('#testModal')[0]).show();
+  }
+  function renderTest() {
+    var T = S.test, b = box(T.box);
+    $('#testBody').html('<p class="fine">' + (b.type === '2.0' ? 'The Coyote 2.0 gets waveforms converted from the 3.0’s, so they may feel different. Send a short, low one before a session.' : 'Send a short, low waveform to check a box.') + ' It stops by itself, and the level goes back to what it was.</p>' +
+      '<div class="test-grid"><div><label class="ov-label" for="tBox">Box</label><select id="tBox" class="form-select form-select-sm">' + liveBoxes().map(function (x) { return '<option value="' + x.key + '"' + (x.key === T.box ? ' selected' : '') + '>' + esc(x.name) + ' (Coyote ' + x.type + ')</option>'; }).join('') + '</select></div>' +
+      '<div><span class="ov-label" id="tCL">Channel</span><div class="seg" role="group" aria-labelledby="tCL">' + CHS.map(function (k) { return '<button type="button" data-tch="' + k + '"' + (T.ch === k ? ' class="on"' : '') + '>' + k + '</button>'; }).join('') + '</div></div>' +
+      '<div><label class="ov-label" for="tWf">Waveform</label><select id="tWf" class="form-select form-select-sm">' + WF.map(function (w) { return '<option value="' + w.id + '"' + (w.id === T.wf ? ' selected' : '') + '>' + w.name + '</option>'; }).join('') + '</select></div>' +
+      '<div><span class="ov-label" id="tLL">Level</span><div class="dur" role="group" aria-labelledby="tLL"><button type="button" data-tlv="-1" aria-label="Lower">&minus;</button><span>' + T.level + '</span><button type="button" data-tlv="1" aria-label="Higher">+</button></div></div></div>' +
+      '<p class="fine" style="margin-top:14px"><b>The box will not say how it feels.</b> If anything is wrong, press Stop.</p>');
+  }
+
+  // ------------------------------------------------------------------ events
+  function boxOf(el) { return box($(el).closest('[data-box]').data('box')); }
+  function chOf(el) { return $(el).closest('[data-ch]').data('ch'); }
+  function bind() {
+    toastEl = $('#toast')[0];
+
+    $('#btnStopAll').on('click', function () { stopAll(); });
+    $(document).on('keydown', function (e) { if (e.key === 'Escape' && !$('.modal.show, .offcanvas.show').length) stopAll(); });
+    $('#btnSettings').on('click', openSettings);
+    $('#btnTheme').on('click', function () {
+      var cur = document.documentElement.getAttribute('data-bs-theme'), nx = cur === 'dark' ? 'light' : 'dark'; themePref = nx;
+      document.documentElement.setAttribute('data-bs-theme', nx); $(this).find('use').attr('href', nx === 'dark' ? '#i-sun' : '#i-moon'); drawScope();
+    });
+
+    // rail
+    $('#rail').on('input', 'input.level', function () {
+      var b = boxOf(this), ch = chOf(this), v = clamp(+this.value, 0, capOf(b, ch)); b.ch[ch].base = v; setFill(this);
+      $(this).closest('[data-ch]').find('[data-level]').text(v); renderListsSoft();
+    });
+    $('#rail').on('click', '[data-act="bump"]', function () {
+      var b = boxOf(this), ch = chOf(this), c = b.ch[ch]; c.base = clamp(c.base + +$(this).data('v'), 0, capOf(b, ch));
+      var $r = $(this).closest('.chan').find('input.level'); $r.val(c.base); setFill($r[0]); $(this).closest('.chan').find('[data-level]').text(c.base); renderListsSoft();
+    });
+    $('#rail').on('click', '[data-act="stopbox"]', function () { stopBox(box($(this).data('box'))); });
+    $('#rail').on('click', '[data-act="addbox"]', function () { bootstrap.Modal.getOrCreateInstance($('#addModal')[0]).show(); });
+    $('#rail').on('click', '[data-act="settings"]', openSettings);
+    $('#rail').on('click', '[data-act="test"]', function () { openTest($(this).data('box')); });
+    $(document).on('click', '[data-act="fdelta"]', function (e) {
+      var b = boxOf(this), ch = chOf(this), c = b.ch[ch]; if (!c.follow) return;
+      c.follow.delta = clamp(c.follow.delta + +$(this).data('dir') * (e.shiftKey ? 5 : 1), -60, 60); render();
+    });
+
+    // workspace
+    $('#workspace').on('click', '[data-act="adopt"]', function () { adopt($(this).data('how'), $(this).data('key')); });
+    $('#workspace').on('click', '[data-act="slen"]', function () {
+      var L = S.session.length, d = +$(this).data('dir'), steps = [0, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200], i = steps.indexOf(L); if (i < 0) i = 4;
+      S.session.length = steps[clamp(i + d, 0, steps.length - 1)]; render();
+    });
+    $('#workspace').on('click', '[data-act="splay"]', function () { S.session.status === 'running' ? pauseSession() : startSession(); });
+    $('#workspace').on('click', '[data-act="shalt"]', haltSession);
+    $('#workspace').on('click', '[data-ovbox]', function () { S.ov.box = $(this).data('ovbox'); renderOv(); });
+    $('#workspace').on('click', '[data-ovch]', function () { S.ov.chs = $(this).data('ovch'); renderOv(); });
+    $('#workspace').on('click', '[data-ovdur]', function () { var d = +$(this).data('ovdur'), v = S.ov.dur, st = d > 0 ? (v < 10 ? 1 : v < 60 ? 5 : 15) : (v <= 10 ? 1 : v <= 60 ? 5 : 15); S.ov.dur = clamp(v + d * st, 1, 600); renderOv(); });
+    $('#workspace').on('change', '#ovWave', function () { S.ov.wf = this.value; renderOv(); });
+    $('#workspace').on('input', '#ovStrength', function () { S.ov.delta = +this.value; $('#ovStrengthNum').text(fmtDelta(S.ov.delta)); });
+    $('#workspace').on('change', '#ovStrength', renderOv);
+    $('#workspace').on('click', '[data-ovbump]', function () { S.ov.delta = clamp(S.ov.delta + +$(this).data('ovbump'), -60, 60); renderOv(); });
+    $('#workspace').on('click', '[data-act="ovsend"]', function () { setOverride(S.ov.box, S.ov.chs, S.ov.dur, S.ov.wf, S.ov.delta); });
+    $('#workspace').on('click', '[data-act="ovcancel"]', function () { box($(this).data('box')).ch[$(this).data('ch')].ov = null; render(); });
+    $('#workspace').on('click', '[data-view]', function () { S.view = $(this).data('view'); renderLists(); });
+
+    // playlists
+    $('#workspace').on('click', '.plist [data-t]', function () {
+      var b = boxOf(this), ch = chOf(this), c = b.ch[ch], t = $(this).data('t');
+      if (t === 'play') {
+        if (c.status === 'playing') c.status = 'paused'; else { if (!c.items.length) { toast('Add a waveform first.'); return; } c.status = 'playing'; if (S.session.status === 'stopped') S.session.status = 'running'; }
+      } else if (t === 'halt') { c.status = 'stopped'; c.index = 0; c.pos = 0; }
+      else if (t === 'next' || t === 'prev') { if (!c.items.length) return; c.index = t === 'next' ? (c.index + 1) % c.items.length : (c.index - 1 + c.items.length) % c.items.length; c.pos = 0; }
+      render();
+    });
+    $('#workspace').on('click', '.plist [data-mode]', function () { boxOf(this).ch[chOf(this)].mode = $(this).data('mode'); renderLists(); });
+    $('#workspace').on('click', '.plist [data-act]', function (e) {
+      var act = $(this).data('act'), b = boxOf(this), ch = chOf(this), c = b.ch[ch], $li = $(this).closest('li'), i = $li.length ? +$li.data('index') : -1, o = owner(c);
+      var it = i >= 0 ? c.items[i] : null;
+      switch (act) {
+        case 'playat': if (c.follow) return; c.index = i; c.pos = 0; c.status = 'playing'; if (S.session.status === 'stopped') S.session.status = 'running'; render(); break;
+        case 'up': if (i > 0) { c.items.splice(i - 1, 0, c.items.splice(i, 1)[0]); if (c.index === i) c.index = i - 1; else if (c.index === i - 1) c.index = i; } renderLists(); break;
+        case 'down': if (i < c.items.length - 1) { c.items.splice(i + 1, 0, c.items.splice(i, 1)[0]); if (c.index === i) c.index = i + 1; else if (c.index === i + 1) c.index = i; } renderLists(); break;
+        case 'lvl': it.level = clamp((it.level || 0) + +$(this).data('dir') * (e.shiftKey ? 5 : 1), -60, 60); renderLists(); break;
+        case 'dur': it.dur = clamp(it.dur + itemStepFor(it.dur, +$(this).data('dir')), 5, 1800); if (c.index === i && c.pos > it.dur) c.pos = 0; renderLists(); break;
+        case 'del': c.items.splice(i, 1); if (c.index >= c.items.length) c.index = 0; if (!c.items.length) { c.status = 'stopped'; } renderLists(); break;
+        case 'clear': c.items = []; c.index = 0; c.status = 'stopped'; c.pos = 0; render(); break;
+        case 'addwf': S.lib.box = b.key; S.lib.ch = ch; renderLibFoot(); bootstrap.Offcanvas.getOrCreateInstance($('#library')[0]).show(); break;
+        case 'follow': follow(b, ch, box($(this).data('lbox')), $(this).data('lch')); break;
+        case 'unfollow': stopFollowing(b, ch); break;
+        case 'openlead': S.view = $(this).data('lbox'); renderLists(); window.scrollTo({ top: $('#playlists').offset().top - 90, behavior: 'smooth' }); break;
+      }
+    });
+
+    // library
+    $('#libSearch').on('input', function () { renderLibrary(this.value); });
+    $('#libGrid').on('click', '.wf-tile', function () { S.lib.id = $(this).data('id'); $('#libGrid .wf-tile').attr('aria-selected', 'false'); $(this).attr('aria-selected', 'true'); renderLibFoot(); });
+    $('#durChips').on('click', 'button', function () { S.lib.dur = +$(this).data('dur'); renderLibFoot(); });
+    $('#libSeg').on('click', 'button', function () { S.lib.ch = $(this).data('ch'); renderLibFoot(); });
+    $('#libLevel').on('click', 'button', function (e) { S.lib.level = clamp(S.lib.level + +$(this).data('dir') * (e.shiftKey ? 5 : 1), -60, 60); renderLibFoot(); });
+    $('#btnLibAdd').on('click', function () {
+      var L = S.lib, b = box(L.box); if (!L.id || !b) return;
+      var targets = (L.ch === 'AB' ? CHS : [L.ch]).filter(function (ch) { return !b.ch[ch].follow; });
+      if (!targets.length) { toast(label(b, L.ch) + ' follows another channel. Add to the channel it follows.'); return; }
+      targets.forEach(function (ch) { addItem(b, ch, L.id, L.dur, L.level); });
+      toast('Added ' + wfById[L.id].name + (targets.length === 2 ? ' to both playlists' : ' to ' + label(b, targets[0]) + ' playlist')); renderLists();
+    });
+
+    // settings
+    $('#settingsBody').on('change', '[data-act="rename"]', function () { var b = box($(this).closest('[data-box]').data('box')); var v = $.trim(this.value); if (v) { b.name = v; render(); renderSettings(); } else this.value = b.name; });
+    $('#settingsBody').on('change', '[data-act="inuse"]', function () { var b = box($(this).closest('[data-box]').data('box')); b.inUse = this.checked; if (!b.inUse) { zero(b); } render(); renderSettings(); });
+    $('#settingsBody').on('change', '[data-act="followbox"]', function () {
+      var b = box($(this).closest('[data-box]').data('box')), v = this.value;
+      if (!v) { CHS.forEach(function (ch) { if (b.ch[ch].follow) { var l = leaderOf(b.ch[ch]); b.ch[ch].items = l.c.items.map(function (it) { return item(it.wf, it.dur, it.level); }); b.ch[ch].base = baseOf(b, ch); b.ch[ch].follow = null; b.ch[ch].status = 'stopped'; } }); }
+      else { var lb = box(v); CHS.forEach(function (ch) { var d = b.ch[ch].follow ? b.ch[ch].follow.delta : -10; b.ch[ch].follow = { box: lb.key, ch: ch, delta: d }; b.ch[ch].items = []; b.ch[ch].status = 'stopped'; b.ch[ch].ov = null; }); }
+      render(); renderSettings();
+    });
+    $('#settingsBody').on('click', '[data-act="forget"]', function () {
+      var b = box($(this).closest('[data-box]').data('box'));
+      bootstrap.Modal.getOrCreateInstance($('#settingsModal')[0]).hide();
+      setTimeout(function () { askConfirm('Forget ' + b.name + '?', 'Its name, settings and saved playlists are removed. If it connects again it will be treated as a new box. This cannot be undone.', function () {
+        S.boxes = S.boxes.filter(function (x) { return x !== b; }); S.boxes.forEach(function (x) { CHS.forEach(function (ch) { if (x.ch[ch].follow && x.ch[ch].follow.box === b.key) { x.ch[ch].follow = null; } }); });
+        if (S.view === b.key) S.view = (S.boxes[0] || {}).key; render(); toast(b.name + ' forgotten.');
+      }); }, 250);
+    });
+    $('#settingsBody').on('change', 'input[name="policy"]', function () { S.policy = this.value; renderSettings(); });
+    $('#settingsBody').on('input', '#setMax', function () { S.ceiling = +this.value; $('#setMaxNum').text(S.ceiling); setFill(this);
+      S.boxes.forEach(function (b) { CHS.forEach(function (ch) { var c = b.ch[ch]; c.base = Math.min(c.base, capOf(b, ch)); }); }); });
+    $('#settingsBody').on('change', '#setMax', function () { render(); });
+    $('#settingsBody').on('click', '#setTheme button', function () {
+      themePref = $(this).data('theme');
+      var t = themePref === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : themePref;
+      document.documentElement.setAttribute('data-bs-theme', t); renderSettings(); drawScope();
+    });
+    $('#settingsModal').on('hidden.bs.modal', function () { render(); });
+    $('#btnConfirmGo').on('click', function () { bootstrap.Modal.getOrCreateInstance($('#confirmModal')[0]).hide(); if (confirmGo) confirmGo(); confirmGo = null; });
+
+    // try a waveform
+    $('#testBody').on('change', '#tBox', function () { S.test.box = this.value; renderTest(); });
+    $('#testBody').on('click', '[data-tch]', function () { S.test.ch = $(this).data('tch'); renderTest(); });
+    $('#testBody').on('change', '#tWf', function () { S.test.wf = this.value; });
+    $('#testBody').on('click', '[data-tlv]', function () { S.test.level = clamp(S.test.level + +$(this).data('tlv'), 1, 20); renderTest(); });
+    $('#btnTestGo').on('click', function () {
+      var T = S.test, b = box(T.box); bootstrap.Modal.getOrCreateInstance($('#testModal')[0]).hide();
+      b.ch[T.ch].ov = { delta: T.level, wf: T.wf, left: 10, total: 10 };
+      toast('Sent ' + wfById[T.wf].name + ' at level ' + T.level + ' to ' + label(b, T.ch) + ' for 10 seconds.' + (b.type === '2.0' ? ' It is converted for the 2.0.' : '')); render();
+    });
+
+    // design preview
+    $('#mockbar').on('click', '[data-demo]', function () { demo($(this).data('demo')); });
+    $('#mockbar').on('click', '[data-demo-speed]', function () { S.speed = +$(this).data('demo-speed'); paintBar(); });
+    $(window).on('resize', drawScope);
+    paintBar();
+  }
+  function renderListsSoft() { paint(); var o = $('#ovSummary'); }
+  function renderOv() { var scrollY = window.scrollY; $('#override').replaceWith(overrideHtml()); $('#override input.level').each(function () { setSigned(this); }); window.scrollTo(0, scrollY); }
+  function setSigned(el) { var min = +el.min, max = +el.max, v = +el.value, a = 100 * (Math.min(0, v) - min) / (max - min), b = 100 * (Math.max(0, v) - min) / (max - min); el.style.setProperty('--a', a + '%'); el.style.setProperty('--b', b + '%'); }
+  function paintBar() { $('#mockbar [data-demo-speed]').each(function () { $(this).toggleClass('active', +$(this).data('demo-speed') === S.speed); }); }
+
+  function demo(what) {
+    var cons = S.boxes.filter(function (b) { return b.connected; });
+    switch (what) {
+      case 'new2': announce('2.0', 'K3vQm9Tw'); break;
+      case 'new3': announce('3.0', randId()); break;
+      case 'drop': var pick = cons.slice().reverse().filter(function (b) { return b.inUse; })[0] || cons[cons.length - 1]; if (pick) dropBox(pick); else toast('No box is connected.'); break;
+      case 'back': var d = box(S.lastDropped) || S.boxes.filter(function (b) { return !b.connected; })[0]; if (d && !d.connected) returnBox(d, false); else toast('No box has dropped.'); break;
+      case 'newid': var d2 = box(S.lastDropped) || S.boxes.filter(function (b) { return !b.connected; })[0]; if (d2 && !d2.connected) { d2.connected = false; S.notice = { kind: 'again', id: randId(), type: d2.type, cand: [d2.key] }; render(); } else toast('No box has dropped.'); break;
+      case 'quiet': S.apps[0].quiet = !S.apps[0].quiet; S.apps[0].quietFor = 0; toast(S.apps[0].quiet ? 'The phone stopped answering. Nothing is stopped for it; the rail shows how long.' : 'The phone answers again.'); render(); break;
+      case 'reset': init(1); render(); break;
+    }
+  }
+
+  // ------------------------------------------------------------------ start
+  $(function () {
+    var q = new URLSearchParams(location.search), n = +(q.get('boxes') || 1);
+    init(n); bind(); renderLibrary(''); $('#durChips').html(DUR_PRESETS.map(function (d) { return '<button type="button" data-dur="' + d + '">' + fmt(d) + '</button>'; }).join('')); renderLibFoot();
+    render();
+    if (q.get('speed')) { S.speed = +q.get('speed'); paintBar(); }
+    var last = performance.now();
+    (function frame() { drawScope(); requestAnimationFrame(frame); })();
+    setInterval(function () { var now = performance.now(), dt = Math.min(1, (now - last) / 1000) * S.speed; last = now; tick(dt); }, 200);
+
+    if (q.get('selftest')) {
+      var out = [], errs = [];
+      window.addEventListener('error', function (e) { errs.push(e.message); });
+      var ok = function (name, cond) { out.push((cond ? 'PASS ' : 'FAIL ') + name); };
+      try {
+        $('#mockbar [data-demo="new2"]').click();
+        ok('notice appears for a new 2.0', $('#noticeZone .callout').length === 1);
+        $('[data-act="adopt"][data-how="follow"]').click();
+        ok('box 2 added and follows box 1', S.boxes.length === 2 && S.boxes[1].ch.A.follow && S.boxes[1].ch.A.follow.box === 'box-1');
+        ok('two boxes show compact lanes', $('#rail .lane').length === 4);
+        $('[data-act="splay"]').click();
+        ok('session running', S.session.status === 'running');
+        tick(10);
+        ok('leader advanced', S.boxes[0].ch.A.pos > 9 || S.boxes[0].ch.A.index > 0);
+        ok('follower level = leader + delta', outOf(S.boxes[1], 'A') === clamp(S.boxes[0].ch.A.base + itemLevel(S.boxes[0].ch.A) - 10, 0, 120));
+        ok('2.0 capped at its limit', capOf(S.boxes[1], 'A') === 120);
+        $('#mockbar [data-demo="drop"]').click();
+        ok('box 2 dropped and paused', !S.boxes[1].connected && S.boxes[1].ch.A.status !== 'playing');
+        ok('banner says it lost the link', /lost the Bluetooth link/.test($('#downZone').text()));
+        ok('box 1 still playing', S.boxes[0].ch.A.status === 'playing');
+        $('#mockbar [data-demo="newid"]').click();
+        ok('new-ID notice offers the saved box', /came back with a new ID/.test($('#noticeZone').text()));
+        $('[data-act="adopt"][data-how="again"]').click();
+        ok('old settings kept, ID added', S.boxes.length === 2 && S.boxes[1].ids.length === 2 && S.boxes[1].connected && S.boxes[1].ch.A.follow);
+        ok('it stays paused after returning', S.boxes[1].ch.A.status !== 'playing');
+        S.ov.box = 'all'; S.ov.chs = 'AB'; S.ov.delta = 15; S.ov.dur = 10;
+        $('[data-act="ovsend"]').click();
+        ok('override on four channels', S.boxes[0].ch.A.ov && S.boxes[1].ch.B.ov && $('#override .ov-active li').length === 4);
+        tick(11);
+        ok('override ends by itself', !S.boxes[0].ch.A.ov);
+        S.view = 'box-1'; renderLists();
+        var n0 = S.boxes[0].ch.A.items.length; S.lib.box = 'box-1'; S.lib.ch = 'A'; S.lib.id = 'PULSE'; S.lib.dur = 30; renderLibFoot();
+        $('#btnLibAdd').click();
+        ok('library adds an item', S.boxes[0].ch.A.items.length === n0 + 1);
+        S.view = 'box-2'; renderLists();
+        ok('follower panel is read-only with a note', /belongs to Box 1/.test($('#playlists').text()) && $('#playlists .pl-del').length === 0);
+        $('[data-act="unfollow"]').first().click();
+        ok('stop following copies the list', S.boxes[1].ch.A.items.length === S.boxes[0].ch.A.items.length && !S.boxes[1].ch.A.follow);
+        S.policy = 'stop'; $('#mockbar [data-demo="drop"]').click();
+        ok('policy stop stops everything', S.session.status === 'stopped' && S.boxes[0].ch.A.status === 'stopped');
+        $('#mockbar [data-demo="back"]').click(); S.boxes[1].inUse = true;
+        $('#btnStopAll').click();
+        ok('stop zeroes every channel', S.boxes.every(function (b) { return b.ch.A.base === 0 && b.ch.B.base === 0; }));
+        $('#mockbar [data-demo="quiet"]').click(); tick(7);
+        ok('quiet phone shows in the rail', /No reply for/.test($('#appPing').text()));
+        openSettings();
+        ok('settings lists saved boxes', $('#settingsBody .bx-card').length === 2);
+        var b2 = S.boxes[1]; b2.connected = false; renderSettings();
+        ok('forget enabled only when not connected', !$('#settingsBody .bx-card[data-box="box-2"] [data-act="forget"]').prop('disabled') && $('#settingsBody .bx-card[data-box="box-1"] [data-act="forget"]').prop('disabled'));
+      } catch (e) { errs.push('EXC ' + e.message + ' ' + (e.stack || '').split('\n')[1]); }
+      var pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n') + '\nERRORS: ' + errs.join(' | '); document.body.appendChild(pre);
+    }
+    (q.get('do') || '').split(',').filter(Boolean).forEach(function (a, i) { setTimeout(function () { runDo(a); }, 150 + i * 120); });
+    function runDo(a) {
+      var m = /^(\w+)(?::(.+))?$/.exec(a); if (!m) return;
+      if (m[1] === 'start') startSession(); else if (m[1] === 'follow') { /* handled by adopt */ }
+      else if (m[1] === 'adopt') adopt(m[2], S.notice && S.notice.cand[0]); else if (m[1] === 'settings') openSettings(); else if (m[1] === 'test') openTest(); else if (m[1] === 'view') { S.view = m[2]; renderLists(); }
+      else if (m[1] === 'tick') tick(+m[2]); else if (m[1] === 'lib') { S.lib.box = S.view; renderLibFoot(); bootstrap.Offcanvas.getOrCreateInstance($('#library')[0]).show(); }
+      else if (m[1] === 'dark') { document.documentElement.setAttribute('data-bs-theme', 'dark'); drawScope(); }
+      else demo(m[1]);
+    }
+  });
+})();
+</script>
+</body>
+</html>

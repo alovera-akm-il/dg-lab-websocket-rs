@@ -18,6 +18,9 @@ All of these are local checkouts under `/home/amouroug/dglab/`.
 | `dglab-kit/src/waveform/coyote.ts` | 24 built-in Coyote waveforms as hex frames. |
 | `dglab-bluetooth-protocol/coyote/v3/README.md` | BLE-level meaning of the frame bytes and intensity limits. |
 | `dglab-websocket-simple/socket/QA/*` | Confirms the app accepts plain `ws://` as well as `wss://`. |
+| `dglab-bluetooth-protocol/paw-prints/README.md` and `extvoltageinput/README.md` | The Pawprint button's Bluetooth protocol (6.14). |
+| `dglab-bluetooth-protocol/coyote/v2/README.md` and `coyote/README.md` | The Coyote 2.0's pulse format and how it relates to 3.0's (6.15). |
+| `dglab-websocket-simple/socket/DG_WAVES_V2_V3_simple.js` | The same waveforms as 2.0 and 3.0 frames, used to check the conversion (6.15). |
 
 ## 2. Topology
 
@@ -95,7 +98,7 @@ Envelope, one request in flight per `reqId`:
 - Device fields:
   - `slotId`, `name`, `type` (`COYOTE_030` for us).
   - `props`: `power` (battery %), `intensityA`, `intensityB`, `connectState`, `version`, `label`. `COYOTE_030` also has `channelAStatus` and `channelBStatus` (the output circuit of each channel: 0 no output or too low to detect, 1 open circuit, 2 normal, 3 output fault, 4 output blocked) and `updateValue`. Source: the "V4 device props / slotState field reference" in `dglab-kit/README.md`. The page and `dgctl.py status` show the circuit status (display only, no warnings). **Not yet seen from a real box.**
-  - `slotState` (Coyote): `hasDevice`, `markLight`, and per channel (`channelA`, `channelB`) `isMuted`, `warmUpScale`, `intensityMax` (the current maximum, from the comfort limit), the comfort and absolute limits, an overheat flag with its percentage, and the adaptive-increase settings. The controller merges these but does not use or show them yet.
+  - `slotState` (Coyote): `hasDevice`, `markLight`, and per channel (`channelA`, `channelB`) `isMuted`, `warmUpScale`, `intensityMax` (the current maximum, from the comfort limit), the comfort and absolute limits, an overheat flag with its percentage, and the adaptive-increase settings. The controller uses `intensityMax` as a per-channel cap and shows the limits, mute and overheat (6.13).
   - There is no contact-quality or impedance reading anywhere in V4 or in the Coyote 3.0 Bluetooth protocol; the circuit status above is the only electrode-related signal.
   - `slotState`: `hasDevice` (is BLE connected), `markLight`.
 - Only act on devices where `slotState.hasDevice` is true.
@@ -297,6 +300,133 @@ The simulated app (`src/sim.rs`) is also a way to use the page without the box (
 
 **Checked live** with the release binary and the simulated app: pairing, playing, per-item levels, overrides, Stop, saving and restoring across a restart (the page showed its offline banner, reconnected by itself, and found everything restored and stopped), and file permissions.
 
+### 6.13 What the app says about each channel (`slotState`) 
+
+Seen from a real box (a `COYOTE_030` named `COYOTE`) on connecting, with nothing playing:
+
+- `props`: `power` 0, `version` 0, `label` 0, `updateValue` "0", `channelAStatus` 0, `channelBStatus` 0. The zeros in `power`, `version` and `label` together suggest the app had not read the box's device information, so a `power` of 0 is **not a battery reading**. No `power` update arrived afterwards. The page shows "Battery not reported by the app" for 0 and a bar for any other value.
+- `slotState.channelA` / `channelB`: `intensityMax` (A 100, B 200), `isMuted` false, `warmUpScale` 0, and `comfortLimit` with `mode` "complex", `absoluteMax` (A 100, B 200), `comfortMax` (A 80, B 100), `autoIncr` false, `autoIncrMax` 20, `autoIncrScope` 3, `overheat` false, `overheatPercent` 0, `totalIncr` 0. Also `hasDevice` true and `markLight` "yellow".
+
+Decisions:
+
+- **Each channel's cap is the lower of the server's max intensity and the app's `intensityMax`** for it. It applies to the base level, `bump`, items (the output level), overrides and level steering, so a channel the app limits to 100 is never asked for more. A report of 0 is read as "not known" (a cap of 0 would make the channel unusable). When the cap comes down (the limit is changed in the app), a base above it comes down to it.
+- The state carries `channels.X.cap` (the effective cap) and `channels.X.limit` (`cap`, `absolute`, `comfort`, `muted`, `overheat`, `overheatPercent`, `warmUp`, or null if the app sends nothing). The page shows a line under a channel only when the app's cap is below the max intensity, or the channel is muted or overheated. `dgctl.py status` shows the same.
+- `warmUpScale` is carried but not interpreted: the docs call it a cold-start factor "typically 0 to 1" and a box at rest reports 0, so what it does to the output is not known.
+
+### 6.12 Phone buttons and pinging the app
+
+**Phone buttons (`custom.action`).** The app sends `{"t":"ev","ev":"custom.action","action":N}`, N an integer 0 to 9, when a button on its socket screen is tapped. It carries nothing else: no release, no long press, no state, and the app gives the numbers no meaning. The older V2 docs say 0 to 4 are channel A's five buttons and 5 to 9 channel B's; the V4 docs only say "0 to 9", so that mapping is unconfirmed and the page says so. Decisions:
+
+- Each button is bound to an action by the user, in **Settings** (and `dgctl.py button`), saved in `config.json` as `buttons`: ten entries, each `null` or an object tagged `do`: `stop`, `toggle`, `next`, `prev` (with `ch`), `level` (`ch`, `delta`), `override` (`preset`), `cancelOverride` (`ch`), `sessionToggle`, `sessionStop`. Nothing is bound by default. One bad entry in the file empties that button only; it does not discard the file.
+- A **level step is at most 5** (clamped when saved), and the normal clamp to the max intensity still applies. A channel held by an override is left alone, as with the page's own level buttons.
+- An action runs as the same command the page sends, so every existing rule applies. **Stop works without a box**; everything else needs one, and says so if there is none.
+- The server records the last tap in the state (`phone.press`: a sequence number, the button, a sentence, whether it did something) so the page can announce it once; it is also logged. A tap on an unassigned button is announced as such, which is how the user finds out which number a physical button sends.
+
+**Ping.** `ping` is an RPC to the app (`{"t":"req","m":"ping"}`); the answer's `result` is the app's own timestamp. The server sends one every 3 s while an app is attached and times the reply: `app.ping` in the state has the latest round trip (`ms`), the average and maximum of the last ten (`avg`, `max`), and `silent`, the number of seconds since the last reply once that reaches 6. Why: the relay only drops a dead socket after three missed 10 s pongs, so a phone that has gone to sleep or lost its Wi-Fi looks connected for about half a minute, while the box's queue runs dry within about 2 s. Decision: **display only**; nothing is paused or stopped because of it. The count restarts when the app attaches or leaves.
+
+Not yet seen against a real app: whether `custom.action` is sent in V4 and with which numbers, and whether the app answers `ping` while its screen is off.
+
+### 6.14 The Pawprint wireless button (research and mockups only)
+
+Source: `dglab-bluetooth-protocol/paw-prints/README.md` (protocol V1.1) and its `extvoltageinput/README.md`. Mockups: `mockups/pawprint.html` (five screens; no code in `src/` or `web/` changed).
+
+**What it is.** A Bluetooth button with a press sensor, an accelerometer (overall acceleration, and X/Y/Z angles) and an external voltage input, three shoulder lights, and a battery. It is paired to the phone app, which turns what it senses into "accessory interactions", the most useful being **Temporary Intensity Change → By Param**.
+
+**Bluetooth (GATT).** Service `0x180C`; write commands to `0x150A` (up to 20 bytes); notifications on `0x150B`. Base UUID `0000xxxx-0000-1000-8000-00805f9b34fb`. The name is `47L120300` for V1.1 (`47L120100` is V1.0, which the app updates to V1.1). It is discoverable when the three lights alternate white and blue (hold the button after power-on). A `50` command must be sent straight after connecting, or the Pawprint disconnects; start with no trigger (`0x00`).
+
+**Commands** (all written to `0x150A`):
+
+| Command | Bytes | Does |
+| --- | --- | --- |
+| `50` | `50` + colour (1) + trigger settings (15) | Sets the main indicator colour (`01`–`06`) and one trigger mode. |
+| `5F` | `5F` | Resets the mode's parameter to 0. Active/inactive states are not touched. |
+| `60` | `60` | Measures the X/Y/Z angle ranges: 3 s green (get in position), 10 s yellow (hold still), then an `F1` message with the result. Stops the current trigger mode while it runs. |
+| `70` | `70` + colour, or `70` + colour 1 + colour 2 + speed (`01` slow, `02` fast, `03` stop) | Sets the shoulder lights. Colours: 0 off, 1 yellow, 2 red, 3 purple, 4 blue, 5 cyan, 6 green, 7 white. |
+
+**Trigger modes** (first byte of the 15 settings; one mode at a time, except that press/release and motion run together in `05`):
+
+- `00` none.
+- `03` **Random reaction.** The lights turn green after a random delay (two 2-byte bounds, seconds); the wearer must press within the reaction time (2 bytes, seconds) or the event fires and the lights flash red.
+- `04` **Probability.** Up to six (event, probability) pairs per press, probability 0–200 meaning 0–100 % in half-percents, total capped at 200 (the excess is taken from the last pair first), then a cooldown (2 bytes, seconds) that counts even when nothing fired.
+- `0F` **External voltage.** CC1 of the USB-C port is the input, 0–2.1 V in 0.07 V steps, ±5 %, hardware limit 3.0 V. Pull-up setting `0` (high level: 10 kΩ to 3.3 V, 4.8 kΩ to ground, about 1.07 V open) or `1` (high impedance, needs an external source). The event fires when the voltage is outside the target range. The vendor calls this experimental, says not to charge while using it, and recommends designs that switch between two states.
+- `05` **Press/release and motion.** Press or release (one event ID), plus either acceleration (above or below a threshold of 0–400, direction not distinguished) or angle (a lower and an upper bound per axis, −128 to 127, with the sentinel rules for "only above" and "only below"). Debounce 0–0.7 s for turning on and for turning off.
+- `D0` **Raw sensor data.** Every 100 ms: colour, sequence, button, acceleration, X, Y, Z angles, external voltage. Meant for custom trigger logic.
+
+Every event has an **ID from 1 to 24** and a **parameter from 0 to 255**: how far over the line the reading is. The parameter can jump on activation, rise at a set rate while active (an encoded time to go from 0 to 255: 1–60 s, then 61–120 meaning 1–60 min), fall on deactivation, and then fall at a set rate. If several conditions give the same result, the app uses the largest parameter.
+
+**Messages** (notifications on `0x150B`): `51` after a `50` or a battery change (colour, device type `03`, battery); `5A` event on (colour, event ID, parameter); `5B` event off; `5C` parameter changed; `D0` raw reading; `F1` angle ranges from `60` (signed 16-bit values, divide by 2, clamp to −128..127).
+
+**Two ways it could reach this program.**
+
+- **Route A, through the app.** The app already pairs and runs these interactions. But the V4 device types in `dglab-kit` are `COYOTE_020`, `COYOTE_030`, `BMTR_1` (Civet) and `OVC_1` (Opossum); there is no Pawprint type and no V4 event for its readings, so nothing in the documents says the app tells a controller about it. The only thing that could reach us is the app's own output (a level change on the box) which we already see in `props`. Free test: pair a Pawprint in the app, reconnect, and read the log: `log_device` (6.13) prints every device and property the app announces. If something new shows up, route A may work without any new protocol.
+- **Route B, direct Bluetooth from the server.** Documented and complete. The server would connect to the Pawprint itself, send `50` with a trigger mode, and run rules on the `5A`/`5B`/`5C` messages: an event runs an action the program already has (override, level step, next, stop, session). Constraints: the machine needs Bluetooth; a Pawprint talks to one central at a time, so it is paired to the server **or** the app, not both (assumed from how BLE accessories normally work; the documents do not say); Web Bluetooth in the browser does not fit, since it needs a secure context (localhost works, the Wi-Fi address does not) and a tab kept open. In Rust, `btleplug` is the usual choice.
+
+**Decisions made for the mockups (not built).**
+
+- Route B is the one to build; route A is a free check to do first.
+- A Pawprint can only ask for things the page can already do, through the same commands, so every cap, step limit and Stop rule stays in force. A separate limit says how much a Pawprint rule may add in total.
+- A wireless **Stop** is the main use. If the Bluetooth link drops, the default is to stop everything (the user can pick "keep going" or "lower the level").
+- Raw-sensor rules (button held plus tilt, say) are named in the mockup and not designed.
+
+**Open (needs a Pawprint):** whether the app shows the Pawprint to a controller at all (route A); whether a paired Pawprint can be shared between the app and the server; how reliable the angle and acceleration triggers are for a given posture.
+
+### 6.15 Several boxes at once, and the Coyote 2.0 (research and design, nothing built)
+
+Sources: `dglab-kit/README.md` (V4 device model), `dglab-kit/src/socket/base/types.ts`, `dglab-bluetooth-protocol/coyote/v2/README.md`, `.../coyote/README.md` ("Understanding Pulses"), and `dglab-websocket-simple/socket/DG_WAVES_V2_V3_simple.js` (the same 16 waveforms in both V2 and V3 frames).
+
+**What the protocol already allows.**
+
+- V4 was built for several devices: an app announces a list of devices, each with its own `slotId`, and **every `device.op` names the `slotId` it is for**. Devices arrive and leave by `devices.snapshot`, `devices.patch.added/removed` and `slots.patch`, and "no additional connection command is needed for the slot".
+- The relay already accepts **several apps on one controller** (section 2.1, `tests/relay.rs`). So two phones can scan the same QR code, or one phone can expose two boxes.
+- `COYOTE_020` is a listed device type, with the same `props` (`power`, `intensityA/B`, `connectState`) and the same `slotState` (`channelA/B`, `intensityMax`, `comfortLimit`, `hasDevice`) as the 3.0. It lacks `channelAStatus`/`channelBStatus` (no circuit status) and `updateValue`.
+- **Not documented, and so unverified:** whether the DG-LAB 4 app really holds two boxes at once, and how it announces a 2.0.
+
+**What this program assumes today (single box).** `Engine.active` is one `(client, slot)`; `find_active` takes the first `COYOTE_030` with `hasDevice`; `chans`, `lists` and `ovs` are arrays of two indexed by channel (about 100 places use `Ch`); the state sent to the page, `workspace.json`, the commands and `dgctl.py` all have a single A and a single B; `protocol.rs` names only `COYOTE_030`; frames are always V3.
+
+**Coyote 2.0 differences.**
+
+| | Coyote 3.0 | Coyote 2.0 |
+| --- | --- | --- |
+| V4 type | `COYOTE_030` | `COYOTE_020` |
+| Pulse frame in `device.op` (`t:0`) | `[a1..a4, b1..b4]`, 8 bytes per 100 ms, no `ver` | 3 bytes per 100 ms, **`ver: 2`** |
+| Meaning | Four 25 ms steps of (frequency, intensity) for each of A and B | One (X, Y, Z) for the channel, valid for 100 ms: X pulses in X ms, then Y ms idle, pulse width Z × 5 µs; X 0–31, Y 0–1023, Z 0–31 |
+| Intensity of a pulse | 0–100 | 0–20 (about 1/5) |
+| Channel level range | 0–200 | 0–200 shown in the app (the box's own scale is 0–2047 in steps of 7) |
+| Circuit status | `channelAStatus`/`channelBStatus` | none |
+
+The 3 bytes of a V2 frame are the 24-bit word the box takes over Bluetooth, **little-endian**: bits 4–0 X, bits 14–5 Y, bits 19–15 Z. Checked against the vendor's own pairs: V2 `210102` is X=1, Y=9, Z=4 and its V3 twin is frequency 10 (so X+Y=10) at intensity 20.
+
+**Converting our V3 frames to V2.** We hold every waveform as V3 frames, so a 2.0 needs a conversion at send time. Rule, checked against the 693 frame pairs in `DG_WAVES_V2_V3_simple.js` (672 of them not silent):
+
+- **Intensity:** `Z = floor(intensity × 20 / 100)`. All 672 non-silent frames match.
+- **Frequency:** undo V3's compression (a value up to 100 is itself; 101–200 means 100 + 5 × (v − 100) ms; 201–240 means 600 + 10 × (v − 200) ms) to get the period F in milliseconds, then `Y = F − X`. This holds for 668 of the 672; the other four are one waveform at F = 100 where the vendor writes Y = 97 instead of 95 (2 ms). X is not one rule in the vendor's data: some waveforms use X = 1 throughout, others the recommended `X ≈ sqrt(F / 1000) × 15`. We will use the recommended formula, rounded, at least 1. Which choice the vendor's own V2 waveforms follow was not worked out, so the X part is a guess, and the test that pins the converter should compare against these pairs for Z and for X + Y, not for X alone.
+- **One frame per 100 ms:** V3 has four steps per 100 ms and V2 has one, so take their mean frequency and mean intensity (the vendor's pairs have the same value in all four steps, so this loses nothing for them). A V3 frame of all zeros becomes `000000`.
+- **Silence:** the official V2 data sends `000000` for a rest; we do the same.
+
+The vendor's V2 pairs cover only 16 waveforms, and the built-in 24 are V3 only, so a 2.0 gets converted waveforms, which have never been felt on one. They will be a reasonable approximation, not identical to the app's own.
+
+**Design for several boxes.**
+
+- **A "lane" is one channel of one box** (the word is used only in this section and in the code; the page says "channel", as in "Box 1 channel A"). Replace the fixed pair (A, B) with lanes `(box, channel)`. Each lane has what a channel has now: base level, level, playlist, play state, override. The cap, battery, circuit and the V2/V3 frame type belong to the box.
+- **A box is a `(client, slotId)`.** The engine keeps a list of boxes found, instead of one `active`. Each has a name the user can edit; the default is "Box 1", "Box 2" and so on, in the order they were first seen (the app's own name, "COYOTE", is the same for every box, so it is shown but not used), the app's name and type, and an "in use" switch, so a box that is connected but not wanted is left alone.
+- **Identity.** The hardware gives us nothing that tells two boxes apart except the `slotId` the app assigns. On the real 3.0 the app announced `slotId` `IDzSTKAL` (eight letters and digits, so apparently generated), `name` `COYOTE`, and `label`, `version` and `power` all 0 (see 6.13); the name is the same for every box and the other fields are empty. Neither Bluetooth protocol document defines a serial number or ID characteristic: the 3.0's Bluetooth name `47L121000` and the 2.0's `D-LAB ESTIM01` are model names, shared by every unit. A Bluetooth address exists between the phone and the box, but V4 does not pass it on. Only one app session has been seen, so whether `slotId` survives restarting the app or the box is **not known**. Design to work either way: remember each box's name and settings by `slotId`; a `slotId` not seen before is shown as a new box and asked about (screen 2 of the mockups), with the choice "this is Box 1" so a changed ID reattaches the old settings; if exactly one box of a type is missing and one new box of that type appears, offer that match first. The ID is shown beside each box so the user can tell them apart.
+- **Saved boxes.** A list of boxes ever used is kept in `boxes.json` in the config directory (written atomically like the other files). Each entry has our own key (`box-1`, `box-2`, never reused), the name, the type, the IDs the app has given it (a list, newest last, so a changed ID adds to it), "in use", the follow setting and the box's own max, and when it was last seen. Per-box playlists in `workspace.json` are filed under our key, not the app's ID, so renaming a box or a new ID does not lose them. A saved box that is not connected is shown dimmed and can be forgotten (which also drops its saved playlists after a confirmation). A box that announces a known ID is that box; an unknown ID is asked about (see above). The page and `dgctl.py` (`boxes`, `box forget`) both read and change this list. The check that settles it costs nothing: restart the DG-LAB app (and then the box) and compare the `device ...` line in the log.
+- **Sessions and Stop are global.** Stop clears every lane of every box (a `device.op.clear` per box and channel, as now). The session clock runs all lanes. A per-box stop is a button on each box.
+- **Linking is the thing that keeps this usable.** Two boxes give four lanes and four playlists; most uses want "both boxes do the same thing". Each lane has a **follow** setting: its own playlist, or "same as lane X" (it plays X's items, with its own level offset). The default for a second box is to follow the first, so nothing changes for one box.
+- **Per-box caps.** The server's max intensity stays one global ceiling; each box adds the app's own limit as today (6.13). A 2.0 and a 3.0 may differ, and that is shown per box.
+- **Persistence.** `workspace.json` goes to version 2: `boxes: { <key>: { A, B } }`, with version 1 read as one box. `config.json` gains `boxes` (names, in use, follow). One file stays one file.
+- **Commands.** Every command that names a channel can take a `box` (omitted means the first box in use, so the page and `dgctl.py` as written keep working). `dgctl.py` gets `--box`, a `boxes` command, and `status` lists every box.
+- **Page.** The channel cards become a row of boxes, each with A and B, a header with name, type and battery, and the circuit/limit lines. One box looks exactly as it does today. The playlist area gets a box switcher. A mockup is needed before building.
+- **Phone buttons and Pawprint events** act on "the first box" by default, or a named box.
+
+**Prototype.** `mockups/multibox-live.html` is the real console's markup and styles with a simulated backend: playing, following, overrides, adding a box, a box dropping and returning with the same or a new ID, saved boxes and settings all work, so the flow can be tried before anything is built. Open it in a browser; `?boxes=2` starts with both boxes, and the bar at the bottom stands in for the boxes and phones. It is a design aid, not a second implementation: its rules (for example that a follower copies its leader's item and level but not its overrides) are proposals to try.
+
+**Cost.** Mostly the engine (about 100 places that use `Ch`, plus the state JSON and tests), then the page, `dgctl.py` and storage. No new dependency. About the size of the phone-buttons and slotState work together, and it should be built in steps: (1) make the code "lane-shaped" with one box and prove nothing changed (every existing test must pass without being edited); (2) the 2.0 frame converter, as its own tested module, with the simulated app able to pose as a 2.0; (3) two boxes in the engine, in the simulated app first; (4) page and `dgctl.py`.
+
+**Risks.** The app may not expose two boxes (then only two phones would work, or nothing); a 2.0 reached through the app may not take `ver: 2` frames as the docs say; converted waveforms feel different; the box's own slot identity may be unstable. All four need real hardware, and none can be settled by tests.
+
+**Safety.** Two boxes mean two people or two bodies; the program cannot know which. Each box keeps its own cap, and Stop must be one control that reaches every box. A box that has not reported its limit is held to the global ceiling, as now.
+
 ## 7. Open questions
 
 Resolved:
@@ -306,7 +436,7 @@ Resolved:
 3. ~~UI access control~~: none. Open on the home Wi-Fi; outside access needs a VPN to the machine (6.5).
 4. ~~Binding~~: the Wi-Fi address and loopback by default; extra addresses (such as Tailscale) go in `bind` on purpose (6.5).
 5. ~~Per-item intensity~~: items carry a level relative to the channel's base level (6.9).
-6. ~~Other devices~~: Coyote 3.0 only for now.
+6. ~~Other devices~~: Coyote 3.0 only for now. Reopened: several boxes and the 2.0 are worked out in 6.15, the Pawprint in 6.14.
 7. ~~Highest supported number~~: 200 per channel, with the box's own soft limit on top, and no documented pulse-queue limit (4.3, point 7).
 9. ~~Level steps between items~~: they jump, no ramp (6.9).
 10. ~~Session clock during overrides~~: it pauses only when nothing else is playing (6.9).
@@ -316,6 +446,10 @@ Still open (needs the box):
 
 8. **Temporary intensity, negative values.** The override is decided as add or remove (+ or -). Verify on the box that `SetTempIntensity` accepts a **negative** `v`, that the reported `intensityA/B` reflects it, and that the level returns afterwards. If not, use `overrideMode: "step"` (6.8). Test with a small change first.
 12. **Soft-limit behaviour.** How the app and box behave when a step would pass the box's soft limit (does the level stop at the limit, and does `device.op` still report success?). The controller is designed to accept the reported level either way (4.3, point 7).
+13. **Two boxes in the app.** Does the DG-LAB 4 app expose two Coyotes at once, as two slots in one `devices.snapshot`? If not, two phones on the same QR code is the only route (6.15). Test: connect two boxes and read the log.
+14. **A 2.0 over V4.** What type, name and properties the app announces for a 2.0, and whether it takes `ver: 2` frames (6.15). Needs a 2.0. Also whether a slot's ID is stable between app runs.
+15. **Waveforms converted for a 2.0.** Whether the converted V3 waveforms feel right on a 2.0, and which X (pulses per burst) to use (6.15).
+16. **Pawprint.** Whether the app tells a controller about a paired Pawprint (route A), and whether one Pawprint can be shared between the app and this program (6.14).
 
 ## 8. State of this repo
 

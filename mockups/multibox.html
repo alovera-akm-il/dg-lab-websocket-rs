@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Several boxes mockups</title>
+  <script>
+    (function () {
+      var t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try { var u = new URLSearchParams(location.search).get('theme'); if (u === 'light' || u === 'dark') t = u; } catch (e) {}
+      var d = document.documentElement.getAttribute('data-theme'); if (d === 'light' || d === 'dark') t = d;
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../web/vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="../web/css/app.css">
+  <style>
+    /* Design mockups only. These pages share the console's tokens and components; nothing here is connected to anything. */
+    body { padding-bottom: 80px; }
+    .mk-top { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+    .mk-top-in { max-width: 1160px; margin: 0 auto; padding: 12px 22px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .mk-brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+    .mk-tag { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--sunk); color: var(--ink); border: 1px solid var(--line-strong); }
+    .mk-tabs { margin-left: auto; flex-wrap: wrap; }
+    .mk-wrap { max-width: 1160px; margin: 0 auto; padding: 28px 22px 0; }
+    .screen { display: none; }
+    .screen.on { display: block; }
+    h1.mk-h { font-size: 30px; font-weight: 650; font-stretch: 90%; letter-spacing: -0.02em; margin: 0 0 6px; }
+    .mk-lead { font-size: 16px; max-width: 70ch; color: var(--ink-2); margin: 0 0 22px; }
+    .mk-grid { display: grid; gap: 18px; }
+    .mk-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 880px) { .mk-2 { grid-template-columns: minmax(0, 1fr); } }
+    .card-p { padding: 22px; }
+    .card-p h2 { font-size: 18px; font-weight: 650; margin: 0 0 4px; }
+    .card-p h3 { font-size: 15px; font-weight: 650; margin: 18px 0 6px; }
+    .card-p p, .card-p li { font-size: 14.5px; line-height: 1.5; }
+    .card-p ul { padding-left: 1.1em; margin: 8px 0 0; }
+    .card-p li + li { margin-top: 6px; }
+    .note { font-size: 13px; color: var(--ink-2); border-left: 3px solid var(--line-strong); padding: 2px 0 2px 12px; margin: 14px 0 0; }
+    .note.warn { border-left-color: var(--caution); color: var(--ink); }
+    .fld { display: grid; gap: 4px; }
+    .card-p .ov-label { display: block; margin-bottom: 4px; }
+    .stack > * + * { margin-top: 18px; }
+    .row-flex { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    .mono { font-variant-numeric: tabular-nums; }
+    code.k { font-size: 12.5px; padding: 1px 6px; border-radius: 6px; background: var(--sunk); border: 1px solid var(--line); color: var(--ink); }
+    .scroll-x { overflow-x: auto; }
+    table.mk { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table.mk th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: 12.5px; padding: 0 12px 6px 0; white-space: nowrap; }
+    table.mk td { padding: 9px 12px 9px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+    table.mk td.num-r, table.mk th.num-r { text-align: right; }
+
+    /* a box: name, type and battery, then its two channels in a compact form */
+    .box-sec { padding: 20px 22px; }
+    .box-head { display: flex; align-items: flex-start; gap: 10px; }
+    .box-head h2 { font-size: 18px; margin: 0; font-weight: 650; }
+    .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--sunk); color: var(--ink-2); vertical-align: middle; white-space: nowrap; }
+    .tag.t2 { border-color: color-mix(in srgb, var(--caution) 55%, var(--line)); color: var(--ink); }
+    .box-meta { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+    .box-meta .battery { margin: 0; flex: 1; }
+    .lane { display: grid; grid-template-columns: 26px 48px minmax(0, 1fr); gap: 4px 12px; align-items: center; margin-top: 14px; }
+    .lane .num { font-size: 36px; line-height: 1; color: var(--chan); text-align: left; }
+    .lane .lane-sub { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: -2px; }
+    .lane-sub .fine { margin: 0; }
+    .lane.off .num { color: var(--ink-2); }
+    .who { display: inline-block; font-size: 12px; font-weight: 650; padding: 1px 8px; border-radius: 6px; background: var(--sunk); border: 1px solid var(--line-strong); color: var(--ink); }
+    .follow { font-size: 12.5px; color: var(--ink-2); }
+    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 26px; padding: 20px 24px 18px; }
+    @media (max-width: 700px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
+    .seg.wrap { flex-wrap: wrap; }
+    .seg button { white-space: nowrap; }
+    .opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--surface); align-items: start; }
+    .opt + .opt { margin-top: 8px; }
+    .opt.on { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 10%, transparent); }
+    .opt b { font-size: 14.5px; }
+    .opt .fine { grid-column: 2; margin: 0; }
+    .opt input[type=radio] { margin-top: 3px; }
+    .mrow { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--line); background: var(--surface); }
+    .mrow.dim { opacity: 0.62; }
+    .mrow .n { color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; }
+    .mrow b { font-weight: 600; font-size: 14.5px; }
+    .mrow .fine { margin: 0; }
+    .matrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 600px) { .matrix { grid-template-columns: minmax(0, 1fr); } }
+    .cell { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--surface); display: grid; gap: 2px; }
+    .cell .row-flex { gap: 8px; }
+    .cell.sel { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 10%, transparent); }
+    .callout { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 16px 18px; border: 1px solid var(--line-strong); border-radius: var(--r-inset); background: var(--surface); box-shadow: var(--shadow); }
+    .callout b { font-size: 15px; }
+    .callout .fine { margin: 2px 0 0; }
+    @media (max-width: 700px) { .callout { grid-template-columns: minmax(0, 1fr); } }
+    .qr-fake { width: 132px; height: 132px; border-radius: 10px; border: 2px dashed var(--line-strong); background: var(--sunk); display: grid; place-items: center; flex: none; text-align: center; padding: 8px; }
+    .qr-fake span { background: var(--surface); padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); }
+    .plot { width: 100%; height: auto; display: block; }
+    .plot text { fill: var(--ink-2); font-family: var(--font); font-size: 11px; }
+    .plot .ax { stroke: var(--line-strong); stroke-width: 1; }
+    .plot .gr { stroke: var(--line); stroke-width: 1; }
+    .plot .a3 { fill: none; stroke: var(--chA); stroke-width: 2.5; }
+    .plot .a2 { fill: none; stroke: var(--chB); stroke-width: 2.5; stroke-dasharray: 5 4; }
+    .key { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); margin-right: 14px; }
+    .key i { width: 18px; height: 0; border-top: 3px solid var(--chA); }
+    .key i.d { border-top: 3px dashed var(--chB); }
+    .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 700px) { .cmp { grid-template-columns: minmax(0, 1fr); } }
+    .state { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--surface); }
+    .state + .state { margin-top: 10px; }
+    .state.bad { border-color: color-mix(in srgb, var(--stop) 50%, var(--line)); }
+    .state.warn { border-color: color-mix(in srgb, var(--caution) 55%, var(--line)); }
+    .state h3 { margin: 0 0 2px; font-size: 14.5px; }
+    .state p { margin: 0; }
+    .mk-foot { margin-top: 28px; font-size: 13px; color: var(--ink-2); max-width: 80ch; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+
+<header class="mk-top">
+  <div class="mk-top-in">
+    <span class="mk-brand">Several boxes in the console</span>
+    <span class="mk-tag">Mockups only: nothing here is connected</span>
+    <div class="seg mk-tabs" id="tabs" role="tablist" aria-label="Mockup screens">
+      <button type="button" class="on" data-s="s1" role="tab">1 Two boxes</button>
+      <button type="button" data-s="s2" role="tab">2 Adding a box</button>
+      <button type="button" data-s="s3" role="tab">3 Playlists and follow</button>
+      <button type="button" data-s="s4" role="tab">4 On a Coyote 2.0</button>
+      <button type="button" data-s="s5" role="tab">5 When one drops</button>
+    </div>
+  </div>
+</header>
+
+<main class="mk-wrap">
+
+<!-- ===================================================================== 1 -->
+<section class="screen on" id="s1">
+  <h1 class="mk-h">The console with two boxes</h1>
+  <p class="mk-lead">A Coyote 3.0 named Box 1 and a Coyote 2.0 named Box 2, both reached through one phone. Each box has its own card with its own two channels. Stop and the session stay in one place and reach every box.</p>
+
+  <div class="deck" style="padding:0">
+    <aside class="rail">
+      <section class="rail-sec">
+        <div class="device-head">
+          <div><h2 style="font-size:18px;margin:0">DG-LAB app</h2><p class="fine" style="margin:2px 0 0">1 phone, 2 boxes &middot; reply 38 ms</p></div>
+          <button type="button" class="btn btn-quiet btn-sm">Add a box</button>
+        </div>
+      </section>
+
+      <section class="rail-sec box-sec" aria-labelledby="bx1">
+        <div class="box-head">
+          <div class="grow"><h2 id="bx1">Box 1 <span class="tag">Coyote 3.0</span></h2><p class="fine" style="margin:2px 0 0">App 9fccd648</p></div>
+          <button type="button" class="btn btn-stop btn-sm" title="Stop this box only"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button>
+        </div>
+        <div class="box-meta"><div class="battery"><div class="battery-bar"><i style="width:82%"></i></div><span>82%</span></div></div>
+
+        <div class="lane" data-ch="A">
+          <span class="chan-badge" aria-hidden="true">A</span>
+          <output class="num">24</output>
+          <input type="range" class="level" min="0" max="100" value="24" style="--fill:24%" aria-label="Box 1, channel A level">
+          <div class="lane-sub"><span class="circuit" data-state="normal"><i aria-hidden="true"></i><span>Connected to skin</span></span><span class="fine">App limit 100</span></div>
+        </div>
+        <div class="lane" data-ch="B">
+          <span class="chan-badge" aria-hidden="true">B</span>
+          <output class="num">18</output>
+          <input type="range" class="level" min="0" max="200" value="18" style="--fill:9%" aria-label="Box 1, channel B level">
+          <div class="lane-sub"><span class="circuit" data-state="open"><i aria-hidden="true"></i><span>Open circuit</span></span></div>
+        </div>
+      </section>
+
+      <section class="rail-sec box-sec" aria-labelledby="bx2">
+        <div class="box-head">
+          <div class="grow"><h2 id="bx2">Box 2 <span class="tag t2">Coyote 2.0</span></h2><p class="fine" style="margin:2px 0 0">App 9fccd648</p></div>
+          <button type="button" class="btn btn-stop btn-sm" title="Stop this box only"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button>
+        </div>
+        <div class="box-meta"><div class="battery"><div class="battery-bar"><i style="width:64%"></i></div><span>64%</span></div></div>
+
+        <div class="lane" data-ch="A">
+          <span class="chan-badge" aria-hidden="true">A</span>
+          <output class="num">12</output>
+          <input type="range" class="level" min="0" max="120" value="12" style="--fill:10%" aria-label="Box 2, channel A level">
+          <div class="lane-sub"><span class="fine">Circuit not reported by the 2.0</span></div>
+        </div>
+        <div class="lane" data-ch="B">
+          <span class="chan-badge" aria-hidden="true">B</span>
+          <output class="num">0</output>
+          <input type="range" class="level" min="0" max="120" value="0" style="--fill:0%" aria-label="Box 2, channel B level">
+          <div class="lane-sub"><span class="fine">Switched off</span></div>
+        </div>
+        <p class="fine" style="margin:16px 0 0">Max intensity 120 for this box (the server's limit, 120, is the lower).</p>
+      </section>
+    </aside>
+
+    <div class="workspace">
+      <section class="panel now" aria-labelledby="sessT">
+        <div class="sess-head">
+          <div class="sess-id"><h2 id="sessT">Session</h2><p class="fine">Evening, saved</p></div>
+          <div class="sess-ctl"><div class="sess-len"><span class="ov-label">Length</span><div class="dur dur-wide"><button type="button" aria-label="Shorter">&minus;</button><span>30 min</span><button type="button" aria-label="Longer">+</button></div></div></div>
+        </div>
+        <div class="tiles">
+          <div class="now-ch" data-ch="A">
+            <div class="now-top"><span class="chan-badge" aria-hidden="true">A</span><span class="who">Box 1</span><span class="now-status">Playing</span><span class="now-time num">3:12</span></div>
+            <h2 class="now-title">Breathing</h2><p class="now-meta">Item 2 of 6 &middot; level +4</p><div class="bar" aria-hidden="true"><i style="width:44%"></i></div>
+          </div>
+          <div class="now-ch" data-ch="B">
+            <div class="now-top"><span class="chan-badge" aria-hidden="true">B</span><span class="who">Box 1</span><span class="now-status">Playing</span><span class="now-time num">1:40</span></div>
+            <h2 class="now-title">Tide</h2><p class="now-meta">Item 1 of 4 &middot; level 0</p><div class="bar" aria-hidden="true"><i style="width:62%"></i></div>
+          </div>
+          <div class="now-ch" data-ch="A">
+            <div class="now-top"><span class="chan-badge" aria-hidden="true">A</span><span class="who">Box 2</span><span class="now-status">Playing</span><span class="now-time num">3:12</span></div>
+            <h2 class="now-title">Breathing</h2><p class="now-meta">Follows Box 1 channel A &middot; level &minus;10</p><div class="bar" aria-hidden="true"><i style="width:44%"></i></div>
+          </div>
+          <div class="now-ch" data-ch="B">
+            <div class="now-top"><span class="chan-badge" aria-hidden="true">B</span><span class="who">Box 2</span><span class="now-status">Stopped</span><span class="now-time num">0:00</span></div>
+            <h2 class="now-title">Nothing queued</h2><p class="now-meta">Switched off, so nothing plays on this channel</p><div class="bar" aria-hidden="true"><i style="width:0"></i></div>
+          </div>
+        </div>
+        <div class="transport">
+          <div class="transport-btns">
+            <button type="button" class="btn btn-ink btn-play"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause session</span></button>
+          </div>
+          <div class="sess-run">
+            <div class="sess-run-top"><span class="sess-status">Running, all boxes</span><span class="num sess-clock">3:12</span></div>
+            <div class="bar" aria-hidden="true"><i style="width:11%"></i></div>
+            <p class="fine">The session runs every channel that is switched on, on every box in use.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel override" aria-labelledby="ovT">
+        <div class="ov-head"><div><h2 id="ovT">Override</h2><p class="fine">Temporarily add to or remove from a level for a set time. The playlist waits and picks up where it left off.</p></div></div>
+        <div class="ov-grid">
+          <div class="ov-field"><span class="ov-label" id="ovb">Boxes</span>
+            <div class="seg" role="group" aria-labelledby="ovb"><button type="button">Box 1</button><button type="button">Box 2</button><button type="button" class="on">Both</button></div>
+          </div>
+          <div class="ov-field"><span class="ov-label" id="ovc">Channels</span>
+            <div class="seg" role="group" aria-labelledby="ovc"><button type="button">A</button><button type="button">B</button><button type="button" class="on">A+B</button></div>
+          </div>
+          <div class="ov-field"><span class="ov-label">Duration</span><div class="dur"><button type="button" aria-label="Shorter">&minus;</button><span>0:10</span><button type="button" aria-label="Longer">+</button></div></div>
+        </div>
+        <div class="ov-foot"><button type="button" class="btn btn-ink">Send override</button><p class="fine ov-summary">+15 to A and B on Box 1 and Box 2 for 10 s. The 2.0 gets the same change, capped at 120.</p></div>
+      </section>
+    </div>
+  </div>
+
+  <p class="mk-foot">With two boxes the channel cards get compact, so both boxes are in view without scrolling. With one box nothing changes: the page keeps today's large channel cards and no box names or &ldquo;Boxes&rdquo; choice appears. The Stop button in the top bar still stops everything; the small Stop on each card stops only that box.</p>
+</section>
+
+<!-- ===================================================================== 2 -->
+<section class="screen" id="s2">
+  <h1 class="mk-h">Adding a box</h1>
+  <p class="mk-lead">A box that connects is announced once and asked about, so nothing starts on a box you did not mean to use. Names and options live in Settings, under Saved boxes.</p>
+
+  <div class="stack">
+    <div class="callout" role="status">
+      <div><b>A second box connected: Coyote 2.0</b><p class="fine">Through app 9fccd648. Its channels are held to the server's max intensity of 120 until the app reports its own limit. Nothing plays on it until you say so. If this is a box you have used before and the app gave it a new ID, choose &ldquo;It is Box 1 again&rdquo; to keep its name and settings.</p></div>
+      <div class="row-flex"><button type="button" class="btn btn-ink btn-sm">Use it, follow Box 1</button><button type="button" class="btn btn-quiet btn-sm">Use it on its own</button><button type="button" class="btn btn-quiet btn-sm">It is Box 1 again</button><button type="button" class="btn btn-quiet btn-sm">Not now</button></div>
+    </div>
+
+    <div class="panel card-p">
+      <h2>Settings: Saved boxes</h2>
+      <p class="fine" style="margin:2px 0 12px">Every box you have used is kept here with its name and settings, so it comes back as itself when it reconnects. A box that is not connected is dimmed. A box you switch off stays connected but nothing is sent to it.</p>
+      <div class="scroll-x">
+      <table class="mk" aria-label="Saved boxes">
+        <thead><tr><th>Name</th><th>Type</th><th>Box ID</th><th>Status</th><th>In use</th><th class="num-r">Max</th><th>Follow</th><th></th></tr></thead>
+        <tbody>
+          <tr>
+            <td><input class="form-control form-control-sm" style="width:120px" value="Box 1" aria-label="Name of Box 1"></td>
+            <td><span class="tag">Coyote 3.0</span></td>
+            <td class="mono"><code class="k">IDzSTKAL</code></td>
+            <td class="fine" style="white-space:nowrap">Connected</td>
+            <td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" role="switch" checked aria-label="Use Box 1"></div></td>
+            <td class="num-r mono">100 / 200</td>
+            <td><span class="fine">Own lists</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><input class="form-control form-control-sm" style="width:120px" value="Box 2" aria-label="Name of Box 2"></td>
+            <td><span class="tag t2">Coyote 2.0</span></td>
+            <td class="mono"><code class="k">K3vQm9Tw</code></td>
+            <td class="fine" style="white-space:nowrap">Connected</td>
+            <td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" role="switch" checked aria-label="Use Box 2"></div></td>
+            <td class="num-r mono">120 / 120</td>
+            <td><select class="form-select form-select-sm" style="width:140px" aria-label="Box 2 follows"><option>Box 1, &minus;10</option><option>Own lists</option></select></td>
+            <td></td>
+          </tr>
+          <tr style="opacity:.62">
+            <td><input class="form-control form-control-sm" style="width:120px" value="Box 3" aria-label="Name of Box 3"></td>
+            <td><span class="tag">Coyote 3.0</span></td>
+            <td class="mono"><code class="k">Zr2pL8Ne</code></td>
+            <td class="fine" style="white-space:nowrap">Last seen 9 Nov</td>
+            <td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" role="switch"  aria-label="Use Box 3"></div></td>
+            <td class="num-r mono">&mdash;</td>
+            <td><span class="fine">Own lists</span></td>
+            <td><button type="button" class="btn btn-quiet btn-sm">Forget</button></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="note">Every box announces itself as &ldquo;COYOTE&rdquo;, so the box ID and the app it came through are shown to tell them apart. Give each box your own name. Names and settings are saved under the box&rsquo;s ID.</p>
+    </div>
+
+    <div class="mk-grid mk-2">
+      <article class="panel card-p">
+        <h2>Same phone</h2>
+        <p class="fine" style="margin:2px 0 8px">If the DG-LAB app shows two boxes at once, connect the second box in the app. It appears here by itself.</p>
+        <ul><li>Whether the app does this is not documented. If it does not, use a second phone.</li></ul>
+      </article>
+      <article class="panel card-p">
+        <h2>A second phone</h2>
+        <p class="fine" style="margin:2px 0 12px">Scan the same code with the second phone. Each phone then brings its own box and has its own connection check.</p>
+        <div class="row-flex" style="align-items:flex-start;gap:16px"><div class="qr-fake" aria-label="The pairing code, the same as before"><span>The code from the main page</span></div>
+          <div class="grow"><p class="fine" style="margin:0">Or copy the address:</p><div class="field-row" style="margin-top:6px"><input class="form-control form-control-sm" value="ws://192.168.1.20:4000/v4?tid=3c1a09e2" readonly aria-label="Pairing address"></div></div></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 3 -->
+<section class="screen" id="s3">
+  <h1 class="mk-h">Playlists and follow</h1>
+  <p class="mk-lead">Two boxes make four channels. A channel has its own playlist or follows another channel, so doing the same thing on both boxes is one list, kept in one place.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>Channels</h2>
+        <p class="fine" style="margin:2px 0 12px">Pick a channel to edit its playlist.</p>
+        <div class="matrix" id="cells">
+          <button type="button" class="cell" data-lane="la" style="text-align:left;cursor:pointer"><div class="row-flex"><span class="chan-badge" data-ch="A" aria-hidden="true">A</span><b>Box 1 channel A</b><span class="tag">Coyote 3.0</span></div><span class="fine">Own list, 6 items</span></button>
+          <button type="button" class="cell" data-lane="lb" style="text-align:left;cursor:pointer"><div class="row-flex"><span class="chan-badge" data-ch="B" aria-hidden="true">B</span><b>Box 1 channel B</b><span class="tag">Coyote 3.0</span></div><span class="fine">Own list, 4 items</span></button>
+          <button type="button" class="cell sel" data-lane="ra" style="text-align:left;cursor:pointer"><div class="row-flex"><span class="chan-badge" data-ch="A" aria-hidden="true">A</span><b>Box 2 channel A</b><span class="tag t2">Coyote 2.0</span></div><span class="fine">Follows Box 1 channel A, &minus;10</span></button>
+          <button type="button" class="cell" data-lane="rb" style="text-align:left;cursor:pointer"><div class="row-flex"><span class="chan-badge" data-ch="B" aria-hidden="true">B</span><b>Box 2 channel B</b><span class="tag t2">Coyote 2.0</span></div><span class="fine">Switched off</span></button>
+        </div>
+        <p class="note">Playlists are saved per channel in the workspace. A follower has no list of its own to save.</p>
+      </div>
+
+      <div class="panel card-p">
+        <h2>Box 2 channel A <span class="tag t2">Coyote 2.0</span></h2>
+        <p class="fine" style="margin:2px 0 12px">What this channel plays.</p>
+        <div role="radiogroup" aria-label="Box 2 channel A plays">
+          <label class="opt"><input type="radio" name="fol" aria-label="Its own list"><b>Its own list</b><span class="fine">Build a playlist for this channel alone.</span></label>
+          <label class="opt on"><input type="radio" name="fol" checked aria-label="Follow another channel"><b>Follows another channel</b><span class="fine">Plays that channel's items at the same time, with its own level.</span></label>
+        </div>
+        <div class="row-flex" style="margin-top:14px;gap:18px">
+          <div><span class="ov-label" id="flwl">Follows</span><div class="seg wrap" role="group" aria-labelledby="flwl"><button type="button" class="on">Box 1 A</button><button type="button">Box 1 B</button></div></div>
+          <div><span class="ov-label" id="offl">Level compared with it</span><div class="dur" role="group" aria-labelledby="offl"><button type="button" aria-label="Lower">&minus;</button><span>&minus;10</span><button type="button" aria-label="Higher">+</button></div></div>
+        </div>
+        <p class="note">A follower is held to its own box's cap. If Box 1 channel A is at 24, Box 2 channel A runs at 14 (and never above 120, this box's limit).</p>
+      </div>
+    </div>
+
+    <div class="panel" style="overflow:hidden">
+      <div class="card-p" style="padding-bottom:12px">
+        <h2>Box 1 channel A, shown here because Box 2 channel A follows it</h2>
+        <p class="fine" style="margin:2px 0 0">To change what both play, change this list. Open Box 1 channel A to edit it.</p>
+        <div class="row-flex" style="margin-top:12px"><button type="button" class="btn btn-quiet btn-sm">Open Box 1 channel A</button><button type="button" class="btn btn-quiet btn-sm">Stop following</button></div>
+      </div>
+      <div>
+        <div class="mrow dim"><span class="n">1</span><div><b>Bubble</b><p class="fine">0:30 &middot; level 0</p></div><span class="fine">Done</span><span></span></div>
+        <div class="mrow" style="background:var(--sunk);box-shadow:inset 4px 0 0 var(--chA)"><span class="n">2</span><div><b>Breathing</b><p class="fine">1:00 &middot; level +4</p></div><span class="fine">Playing</span><span class="who">now</span></div>
+        <div class="mrow"><span class="n">3</span><div><b>Tide</b><p class="fine">1:00 &middot; level 0</p></div><span class="fine">Next</span><span></span></div>
+        <div class="mrow"><span class="n">4</span><div><b>Dance</b><p class="fine">0:45 &middot; level +6</p></div><span></span><span></span></div>
+        <div class="mrow"><span class="n">5</span><div><b>Climb</b><p class="fine">2:00 &middot; level +10</p></div><span></span><span></span></div>
+        <div class="mrow"><span class="n">6</span><div><b>Pulse</b><p class="fine">0:30 &middot; level 0</p></div><span></span><span></span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 4 -->
+<section class="screen" id="s4">
+  <h1 class="mk-h">On a Coyote 2.0</h1>
+  <p class="mk-lead">The 2.0 takes one pulse setting every 100 ms where the 3.0 takes four. The console converts its waveforms on the way out. The numbers below are the DG-LAB frames for Tide, first as they are stored, then as a 2.0 receives them.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>Tide, as a 3.0 and as a 2.0</h2>
+        <p class="fine" style="margin:2px 0 10px">Each step is 100 ms. Pulse intensity is 0 to 100 on a 3.0 and 0 to 20 on a 2.0.</p>
+        <div class="scroll-x">
+        <table class="mk mono" aria-label="Tide converted for a 2.0">
+          <thead><tr><th>Step</th><th>3.0 period</th><th>3.0 intensity</th><th>2.0 frame</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>10</td><td>0</td><td><code class="k">210100</code></td><td>1</td><td>9</td><td>0</td></tr>
+            <tr><td>2</td><td>11</td><td>16</td><td><code class="k">418101</code></td><td>1</td><td>10</td><td>3</td></tr>
+            <tr><td>3</td><td>13</td><td>33</td><td><code class="k">810103</code></td><td>1</td><td>12</td><td>6</td></tr>
+            <tr><td>4</td><td>14</td><td>50</td><td><code class="k">A10105</code></td><td>1</td><td>13</td><td>10</td></tr>
+            <tr><td>5</td><td>16</td><td>66</td><td><code class="k">E18106</code></td><td>1</td><td>15</td><td>13</td></tr>
+            <tr><td>6</td><td>18</td><td>83</td><td><code class="k">210208</code></td><td>1</td><td>17</td><td>16</td></tr>
+            <tr><td>7</td><td>19</td><td>100</td><td><code class="k">41020A</code></td><td>1</td><td>18</td><td>20</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p class="note">Z is the intensity divided by 5, rounded down. X + Y is the period in milliseconds. The frame is X, Y and Z packed into three bytes, lowest byte first.</p>
+      </div>
+
+      <div class="panel card-p">
+        <h2>Same shape on both</h2>
+        <p class="fine" style="margin:2px 0 6px">Intensity over the first seven steps of Tide, as a share of the most the box takes.</p>
+        <div><span class="key"><i></i>Coyote 3.0</span><span class="key"><i class="d"></i>Coyote 2.0</span></div>
+        <svg class="plot" viewBox="0 0 420 175" role="img" aria-label="Pulse intensity over seven steps: the 3.0 and 2.0 lines almost overlap">
+          <line class="gr" x1="44" y1="20" x2="412" y2="20"/><line class="gr" x1="44" y1="82.5" x2="412" y2="82.5"/>
+          <line class="ax" x1="44" y1="20" x2="44" y2="145"/><line class="ax" x1="44" y1="145" x2="412" y2="145"/>
+          <text x="38" y="24" text-anchor="end">100%</text><text x="38" y="86" text-anchor="end">50%</text><text x="38" y="149" text-anchor="end">0%</text>
+          <text x="64" y="163" text-anchor="middle">1</text><text x="120" y="163" text-anchor="middle">2</text><text x="176" y="163" text-anchor="middle">3</text><text x="232" y="163" text-anchor="middle">4</text><text x="288" y="163" text-anchor="middle">5</text><text x="344" y="163" text-anchor="middle">6</text><text x="400" y="163" text-anchor="middle">7</text>
+          <polyline class="a3" points="64,145 120,125 176,103.8 232,82.5 288,62.5 344,41.3 400,20"/>
+          <polyline class="a2" points="64,145 120,126.3 176,107.5 232,82.5 288,63.8 344,45 400,20"/>
+        </svg>
+        <p class="fine" style="margin:6px 0 0">Steps are 100 ms apart; the 2.0 has 20 intensity steps where the 3.0 has 100, so its line is a little stepped.</p>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>What a 2.0 does not have</h2>
+        <table class="mk" aria-label="Differences">
+          <tbody>
+            <tr><td><b>Circuit status</b></td><td>The 2.0 does not report open or connected. The line under a channel says so, instead of showing a state that is not known.</td></tr>
+            <tr><td><b>Battery</b></td><td>Reported as on a 3.0. The same &ldquo;not reported&rdquo; note appears when the app sends 0.</td></tr>
+            <tr><td><b>Limits</b></td><td>Same as a 3.0: the app's limit, muted and overheated are shown, and the lower of that and the server's max intensity applies.</td></tr>
+            <tr><td><b>Waveforms</b></td><td>Converted, as above. They will be close to the app's own but not the same, and have not been tried on a 2.0.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel card-p">
+        <h2>Try it gently first</h2>
+        <p class="fine" style="margin:2px 0 12px">Converted waveforms may feel different from the 3.0's. Send a short, low one before a session.</p>
+        <div class="row-flex">
+          <div class="fld"><span class="ov-label">Box and channel</span><div class="seg" role="group" aria-label="Box and channel"><button type="button" class="on">Box 2 A</button><button type="button">Box 2 B</button></div></div>
+          <div class="fld"><span class="ov-label">Waveform</span><select class="form-select form-select-sm" aria-label="Waveform"><option>Breathing</option><option>Tide</option><option>Bubble</option></select></div>
+          <div class="fld"><span class="ov-label">Level</span><div class="dur"><button type="button" aria-label="Lower">&minus;</button><span>5</span><button type="button" aria-label="Higher">+</button></div></div>
+        </div>
+        <div class="row-flex" style="margin-top:14px"><button type="button" class="btn btn-ink btn-sm">Send for 10 seconds</button><span class="fine">Stops by itself. The level goes back to what it was.</span></div>
+        <p class="note warn">The box will not say how it feels. If anything is wrong, press Stop.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 5 -->
+<section class="screen" id="s5">
+  <h1 class="mk-h">When one drops</h1>
+  <p class="mk-lead">With more than one box, something can go wrong on one of them while the rest is fine. The page says which, and Stop works whatever state each box is in.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div class="stack">
+      <div class="state bad">
+        <h3>Box 2 lost its Bluetooth link</h3>
+        <p class="fine">The app reports the box as gone. Box 2's channels are paused and nothing is sent to it. Box 1 carries on.</p>
+        <div class="row-flex" style="margin-top:8px"><span class="tag t2">Coyote 2.0</span><span class="circuit" data-state="fault"><i aria-hidden="true"></i><span>Not connected</span></span></div>
+      </div>
+      <div class="state warn">
+        <h3>Box 2 has not reported its limit</h3>
+        <p class="fine">Until it does, Box 2 is held to the server's max intensity, 120.</p>
+      </div>
+      <div class="state warn">
+        <h3>Both boxes call themselves &ldquo;COYOTE&rdquo;</h3>
+        <p class="fine">The box gives no name of its own, so they are shown as Box 1 and Box 2. Each one's ID (<code class="k">IDzSTKAL</code> and <code class="k">K3vQm9Tw</code>) is shown beside it. Rename them to tell them apart.</p>
+        <div class="row-flex" style="margin-top:8px"><button type="button" class="btn btn-quiet btn-sm">Rename</button></div>
+      </div>
+      </div>
+      <div class="state">
+        <h3>The second phone went quiet</h3>
+        <p class="fine">Each phone has its own reply time. This one has not answered for 12 s; its box may run dry within seconds. Shown only. Nothing is stopped for it.</p>
+        <div class="row-flex" style="margin-top:8px"><span class="circuit" data-state="open"><i aria-hidden="true"></i><span>App 41be07d0, no reply for 12 s</span></span></div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>If a box drops</h2>
+        <p class="fine" style="margin:2px 0 12px">What happens to the other box.</p>
+        <div role="radiogroup" aria-label="If a box drops">
+          <label class="opt on"><input type="radio" name="drop" checked aria-label="Keep the others going"><b>Keep the others going</b><span class="fine">Only the box that dropped stops. It resumes from the start of the item when it returns, as one box does now.</span></label>
+          <label class="opt"><input type="radio" name="drop" aria-label="Stop everything"><b>Stop everything</b><span class="fine">Every box stops and the session pauses. Choose this when the two boxes belong together.</span></label>
+        </div>
+      </div>
+
+      <div class="panel card-p">
+        <h2>Stop</h2>
+        <p class="fine" style="margin:2px 0 10px">One Stop in the top bar, always. It clears every channel of every box in use, including a box that is not answering, and then tells you what it reached.</p>
+        <div class="callout" role="status" style="grid-template-columns:minmax(0,1fr)">
+          <div><b>Stopped</b><p class="fine">Box 1 channel A, Box 1 channel B, Box 2 channel A, Box 2 channel B set to 0. Box 2 did not confirm (not connected); it stops by itself within 2 seconds because nothing more is queued.</p></div>
+        </div>
+        <p class="note">The small Stop on a box's card stops that box only. A box set to &ldquo;not in use&rdquo; is also cleared by Stop, so it can never be left running.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2.4" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/></symbol>
+</svg>
+
+<script src="../web/vendor/jquery/jquery.min.js"></script>
+<script>
+  (function () {
+    function show(id) {
+      $('.screen').removeClass('on'); $('#' + id).addClass('on');
+      $('#tabs button').removeClass('on').filter('[data-s="' + id + '"]').addClass('on');
+      try { if (history.replaceState) history.replaceState(null, '', '#' + id); } catch (e) {}
+    }
+    $('#tabs').on('click', 'button', function () { show($(this).data('s')); });
+    var h = (location.hash || '').replace('#', '');
+    if (/^s[1-5]$/.test(h)) show(h);
+    $('#cells').on('click', '.cell', function () { $('#cells .cell').removeClass('sel'); $(this).addClass('sel'); });
+    $('.opt input[type=radio]').on('change', function () {
+      var g = $(this).attr('name');
+      $('input[name="' + g + '"]').closest('.opt').removeClass('on');
+      $(this).closest('.opt').addClass('on');
+    });
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Pawprint mockups</title>
+  <script>
+    (function () {
+      var t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try { var u = new URLSearchParams(location.search).get('theme'); if (u === 'light' || u === 'dark') t = u; } catch (e) {}
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../web/vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="../web/css/app.css">
+  <style>
+    /* Design mockups only. These pages share the console's tokens and components; nothing here is connected to anything. */
+    :root { --pp: #6b4fc8; --on-pp: #ffffff; --pp-soft: color-mix(in srgb, var(--pp) 14%, transparent); }
+    :root[data-bs-theme="dark"] { --pp: #a58bff; --on-pp: #160d33; }
+
+    body { padding-bottom: 80px; }
+    .mk-top { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+    .mk-top-in { max-width: 1160px; margin: 0 auto; padding: 12px 22px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .mk-brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+    .mk-tag { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--pp-soft); color: var(--ink); border: 1px solid color-mix(in srgb, var(--pp) 40%, transparent); }
+    .mk-tabs { margin-left: auto; }
+    .mk-wrap { max-width: 1160px; margin: 0 auto; padding: 28px 22px 0; }
+    .screen { display: none; }
+    .screen.on { display: block; }
+    h1.mk-h { font-size: 30px; font-weight: 650; font-stretch: 90%; letter-spacing: -0.02em; margin: 0 0 6px; }
+    .mk-lead { font-size: 16px; max-width: 70ch; color: var(--ink-2); margin: 0 0 22px; }
+    .mk-grid { display: grid; gap: 18px; }
+    .mk-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mk-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 880px) { .mk-2, .mk-3 { grid-template-columns: minmax(0, 1fr); } }
+    .card-p { padding: 22px; }
+    .card-p h2 { font-size: 18px; font-weight: 650; margin: 0 0 4px; }
+    .card-p h3 { font-size: 15px; font-weight: 650; margin: 18px 0 6px; }
+    .card-p p, .card-p li { font-size: 14.5px; line-height: 1.5; }
+    .card-p ul { padding-left: 1.1em; margin: 8px 0 0; }
+    .card-p li + li { margin-top: 6px; }
+    .badge-pp { display: inline-block; font-size: 12px; font-weight: 650; padding: 2px 9px; border-radius: 99px; background: var(--pp); color: var(--on-pp); vertical-align: middle; margin-left: 8px; }
+    .badge-no { background: var(--sunk); color: var(--ink-2); border: 1px solid var(--line-strong); }
+    .rec { border-color: color-mix(in srgb, var(--pp) 55%, var(--line)); box-shadow: 0 0 0 3px var(--pp-soft), var(--shadow); }
+    .note { font-size: 13px; color: var(--ink-2); border-left: 3px solid var(--line-strong); padding: 2px 0 2px 12px; margin: 14px 0 0; }
+    .note.warn { border-left-color: var(--caution); color: var(--ink); }
+    table.mk { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table.mk th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: 12.5px; padding: 0 10px 6px 0; }
+    table.mk td { padding: 8px 10px 8px 0; border-top: 1px solid var(--line); vertical-align: top; }
+    .mono { font-variant-numeric: tabular-nums; }
+    .pp-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--pp); display: inline-block; }
+    .lamp { display: inline-flex; gap: 5px; vertical-align: middle; }
+    .lamp i { width: 11px; height: 11px; border-radius: 50%; background: var(--line-strong); }
+    .lamp.white i { background: #fff; box-shadow: 0 0 0 1px var(--line-strong); }
+    .lamp.green i { background: #3fbf7a; }
+    .lamp.yellow i { background: #e8b923; }
+    .lamp.red i { background: #e5484d; }
+    .lamp.alt i:nth-child(odd) { background: #fff; box-shadow: 0 0 0 1px var(--line-strong); }
+    .lamp.alt i:nth-child(even) { background: #3d7cf0; }
+    .stack > * + * { margin-top: 18px; }
+    .row-flex { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    .fld { display: grid; gap: 4px; }
+    .fld > span { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+    .fld .form-select, .fld .form-control { font-size: 14px; }
+    .fld-grid { display: grid; gap: 12px 16px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 12px; }
+    .meter { position: relative; height: 12px; border-radius: 99px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
+    .meter .win { position: absolute; top: 0; bottom: 0; border-radius: 99px; background: var(--pp-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pp) 55%, transparent); }
+    .meter .val { position: absolute; top: -3px; width: 4px; height: 18px; border-radius: 2px; background: var(--ink); transform: translateX(-2px); }
+    .meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--pp); }
+    .meter .mark { position: absolute; top: -4px; width: 2px; height: 20px; background: var(--ink-2); opacity: 0.7; }
+    .scale { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--ink-2); margin-top: 6px; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; padding: 4px 11px; border-radius: 99px; border: 1px solid var(--line-strong); background: var(--surface); }
+    .pill.on { background: var(--pp); color: var(--on-pp); border-color: var(--pp); }
+    .rule { display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) auto; gap: 10px 12px; align-items: center; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--surface); }
+    .rule + .rule { margin-top: 10px; }
+    .rule .arrow { color: var(--ink-2); text-align: center; font-size: 18px; }
+    .rule .when b, .rule .do b { display: block; font-size: 14.5px; }
+    .rule .when small, .rule .do small { color: var(--ink-2); font-size: 12.5px; }
+    .rule.crit { border-color: color-mix(in srgb, var(--stop) 55%, var(--line)); }
+    .ev { font-size: 11.5px; font-weight: 650; padding: 1px 7px; border-radius: 6px; background: var(--sunk); border: 1px solid var(--line-strong); color: var(--ink-2); margin-left: 6px; vertical-align: middle; }
+    @media (max-width: 700px) { .rule { grid-template-columns: minmax(0, 1fr); } .rule .arrow { display: none; } }
+    .log { font-size: 13.5px; font-variant-numeric: tabular-nums; max-height: 250px; overflow: auto; }
+    .log div { display: grid; grid-template-columns: 74px 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+    .log div:first-child { border-top: 0; }
+    .log time { color: var(--ink-2); }
+    .step { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: var(--r-inset); border: 1px solid var(--line); background: var(--surface); }
+    .step + .step { margin-top: 8px; }
+    .step.now { border-color: var(--pp); box-shadow: 0 0 0 3px var(--pp-soft); }
+    .step .n { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; background: var(--sunk); border: 1px solid var(--line-strong); flex: none; }
+    .axis { display: grid; grid-template-columns: 22px 1fr 78px; gap: 12px; align-items: center; }
+    .axis + .axis { margin-top: 16px; }
+    .axis b { font-size: 15px; }
+    .axis .num { text-align: right; font-size: 14px; color: var(--ink-2); }
+    .plot { height: 120px; width: 100%; display: block; }
+    .chipset { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .modeset { margin: 0 0 18px; }
+    .panel-mode { display: none; }
+    .panel-mode.on { display: block; }
+    .mk-foot { margin-top: 28px; font-size: 13px; color: var(--ink-2); max-width: 80ch; }
+    .diagram { width: 100%; height: auto; display: block; }
+    .diagram text { fill: var(--ink); font-family: var(--font); }
+    .diagram .sub { fill: var(--ink-2); font-size: 12px; }
+    .diagram .box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.5; }
+    .diagram .box.pp { stroke: var(--pp); stroke-width: 2.5; }
+    .diagram .link { stroke: var(--ink-2); stroke-width: 2; fill: none; }
+    .diagram .link.pp { stroke: var(--pp); stroke-width: 3; }
+    .diagram .link.dash { stroke-dasharray: 6 6; opacity: 0.7; }
+    .diagram .lbl { font-size: 12px; fill: var(--ink-2); }
+    .mini-rail { max-width: 340px; }
+    .bar-prob { display: grid; grid-template-columns: 160px 1fr 54px; gap: 10px; align-items: center; }
+    .bar-prob + .bar-prob { margin-top: 10px; }
+    .bar-prob .meter { height: 10px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+
+<header class="mk-top">
+  <div class="mk-top-in">
+    <span class="mk-brand">Pawprint in the console</span>
+    <span class="mk-tag">Mockups only: nothing here is connected</span>
+    <div class="seg mk-tabs" id="tabs" role="tablist" aria-label="Mockup screens">
+      <button type="button" class="on" data-s="s1" role="tab">1 How it connects</button>
+      <button type="button" data-s="s2" role="tab">2 Pairing</button>
+      <button type="button" data-s="s3" role="tab">3 Triggers</button>
+      <button type="button" data-s="s4" role="tab">4 Rules</button>
+      <button type="button" data-s="s5" role="tab">5 Live and calibrate</button>
+    </div>
+  </div>
+</header>
+
+<main class="mk-wrap">
+
+<!-- ===================================================================== 1 -->
+<section class="screen on" id="s1">
+  <h1 class="mk-h">How a Pawprint could join the console</h1>
+  <p class="mk-lead">The Pawprint is a small Bluetooth button with an accelerometer, angle sensing and an input for an external voltage signal. Its three shoulder lights show what it is doing. There are two ways it could reach the console, and only one of them is documented.</p>
+
+  <div class="panel card-p" style="margin-bottom:18px">
+    <svg class="diagram" viewBox="0 0 1060 250" role="img" aria-label="Two routes from the Pawprint: through the DG-LAB app, or directly to this program over Bluetooth">
+      <!-- route B (recommended) -->
+      <rect class="box pp" x="10" y="85" width="170" height="80" rx="14"/>
+      <text x="95" y="120" text-anchor="middle" font-weight="700" font-size="17">Pawprint</text>
+      <text class="sub" x="95" y="142" text-anchor="middle">button, motion, voltage</text>
+
+      <path class="link pp" d="M180 125 H 330"/>
+      <text class="lbl" x="255" y="113" text-anchor="middle">Bluetooth</text>
+
+      <rect class="box pp" x="330" y="45" width="330" height="160" rx="14"/>
+      <text x="495" y="78" text-anchor="middle" font-weight="700" font-size="17">This program</text>
+      <rect class="box" x="350" y="95" width="88" height="46" rx="9"/><text x="394" y="123" text-anchor="middle" font-size="13">Triggers</text>
+      <rect class="box" x="451" y="95" width="88" height="46" rx="9"/><text x="495" y="123" text-anchor="middle" font-size="13">Events</text>
+      <rect class="box" x="552" y="95" width="88" height="46" rx="9"/><text x="596" y="123" text-anchor="middle" font-size="13">Rules</text>
+      <path class="link" d="M438 118 H451 M539 118 H552"/>
+      <text class="sub" x="495" y="172" text-anchor="middle">the same engine, limits and Stop as the page</text>
+      <text class="sub" x="495" y="190" text-anchor="middle">runs the same commands the page sends</text>
+
+      <path class="link" d="M660 125 H 760"/>
+      <text class="lbl" x="710" y="113" text-anchor="middle">WebSocket</text>
+      <rect class="box" x="760" y="85" width="140" height="80" rx="14"/>
+      <text x="830" y="120" text-anchor="middle" font-weight="700" font-size="17">DG-LAB app</text>
+      <text class="sub" x="830" y="142" text-anchor="middle">on the phone</text>
+      <path class="link" d="M900 125 H 940"/>
+      <rect class="box" x="940" y="85" width="110" height="80" rx="14"/>
+      <text x="995" y="120" text-anchor="middle" font-weight="700" font-size="17">Coyote</text>
+      <text class="sub" x="995" y="142" text-anchor="middle">3.0</text>
+
+      <!-- route A (dashed) -->
+      <path class="link dash" d="M95 85 V 28 H 830 V 85"/>
+      <text class="lbl" x="460" y="20" text-anchor="middle">Route A: paired in the app instead. The app applies its own interactions and this program does not see them</text>
+    </svg>
+  </div>
+
+  <div class="mk-grid mk-2">
+    <article class="panel card-p">
+      <h2>A. Through the DG-LAB app <span class="badge-pp badge-no">Not documented</span></h2>
+      <p class="fine">The app pairs with the Pawprint and runs its own &ldquo;accessory interactions&rdquo;, such as a temporary intensity change.</p>
+      <ul>
+        <li>The V4 protocol lists three device types: Coyote, the Civet sensor and the Opossum. There is <b>no Pawprint type and no Pawprint event</b>, so this program would not see a press unless the app forwards something undocumented.</li>
+        <li>The app's interactions change the box's level without the console. That could disagree with the base level shown here. It is untested.</li>
+      </ul>
+      <p class="note"><b>A free test.</b> Pair the Pawprint in the app, reconnect the console and read the log: every device the app announces is recorded in full. A new device with a type we do not know would settle this route in a minute.</p>
+    </article>
+
+    <article class="panel card-p rec">
+      <h2>B. Directly over Bluetooth <span class="badge-pp">Recommended</span></h2>
+      <p class="fine">This program connects to the Pawprint itself. The whole protocol is published.</p>
+      <ul>
+        <li>The program sets one of the Pawprint's trigger modes and receives <b>events</b> (numbered 1 to 24) with a <b>parameter</b> from 0 to 255 that says how strongly the trigger is active.</li>
+        <li>Each event runs a <b>rule</b>: an action the console already has (override, level step, next item, stop). Every rule goes through the same limits as the page: the max intensity and the app's channel limits.</li>
+        <li>It needs Bluetooth on the computer running this program. A Bluetooth accessory normally talks to one device at a time, so the Pawprint would be paired here <b>or</b> in the app, not both. The documents do not say otherwise.</li>
+      </ul>
+      <p class="note warn"><b>Why not the browser?</b> Web Bluetooth only works on secure pages (localhost, not <code>http://&lt;wifi address&gt;</code>) and only while the tab is open. A phone or tablet using the page could not use it at all.</p>
+    </article>
+  </div>
+
+  <div class="mk-grid mk-2" style="margin-top:18px">
+    <article class="panel card-p">
+      <h2>What the Pawprint senses</h2>
+      <table class="mk" style="margin-top:8px">
+        <tbody>
+          <tr><td><b>Button</b></td><td>press or release, with a debounce of 0 to 0.7 s</td></tr>
+          <tr><td><b>Acceleration</b></td><td>overall motion, 0 to 400, above or below a threshold</td></tr>
+          <tr><td><b>Angle</b></td><td>X, Y and Z, each outside a window from &minus;128 to 127</td></tr>
+          <tr><td><b>External voltage</b></td><td>0 to 2.1 V on the charging port. Experimental, and the button must not be charging</td></tr>
+          <tr><td><b>Battery</b></td><td>a percentage, reported when it changes</td></tr>
+          <tr><td><b>Shoulder lights</b></td><td>three lights: steady or flashing, eight colours</td></tr>
+        </tbody>
+      </table>
+    </article>
+    <article class="panel card-p">
+      <h2>What it would be good for here</h2>
+      <ul>
+        <li><b>A wireless Stop button.</b> A big button that stops everything and needs no screen.</li>
+        <li><b>Shake or tilt overrides.</b> Hold a posture, and the level follows how far you move.</li>
+        <li><b>Reaction game.</b> The lights turn green after a random wait. Miss the press and an override runs.</li>
+        <li><b>Chance on each press.</b> Up to six outcomes with their own odds.</li>
+        <li><b>Your own sensors</b> through the voltage input: a pressure pad, a light sensor, a pedal.</li>
+      </ul>
+    </article>
+  </div>
+
+  <p class="mk-foot">The next four screens are mockups for route B. They use the console's own look so they can be judged as part of it. Source of the facts: the Pawprint Bluetooth protocol (version 1.1) and its external voltage guide, in the protocol repository.</p>
+</section>
+
+<!-- ===================================================================== 2 -->
+<section class="screen" id="s2">
+  <h1 class="mk-h">Pairing</h1>
+  <p class="mk-lead">A card in the left column, next to the Coyote, and a dialog to find and pair the Pawprint. The program does the Bluetooth; the page only shows what it is doing.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div class="stack">
+      <p class="fine" style="margin:0"><b>The rail, with a Pawprint connected</b></p>
+      <div class="panel mini-rail">
+        <section class="rail-sec">
+          <div class="device-head"><div><h2 style="font-size:18px;margin:0">Coyote 3.0</h2><p class="fine" style="margin:2px 0 0">Connected through app 9fccd648</p></div></div>
+          <div class="battery" style="margin-top:14px"><div class="battery-bar"><i style="width:82%"></i></div><span>82%</span></div>
+        </section>
+        <section class="rail-sec">
+          <div class="device-head">
+            <div><h2 style="font-size:18px;margin:0">Pawprint <span class="pp-dot" aria-hidden="true"></span></h2><p class="fine" style="margin:2px 0 0">47L120300 &middot; Bluetooth &middot; button and motion</p></div>
+            <button type="button" class="btn btn-quiet btn-sm">Settings</button>
+          </div>
+          <div class="battery" style="margin-top:14px"><div class="battery-bar"><i style="width:76%"></i></div><span>76%</span></div>
+          <p class="fine" style="margin:12px 0 0"><span class="lamp white"><i></i><i></i><i></i></span> &nbsp;Lights white: waiting for a trigger</p>
+          <p class="fine" style="margin:10px 0 0"><span class="circuit" data-state="normal"><i aria-hidden="true"></i><span>3 rules active</span></span></p>
+        </section>
+      </div>
+
+      <p class="fine" style="margin:18px 0 0"><b>The rail before and while pairing</b></p>
+      <div class="panel mini-rail">
+        <section class="rail-sec">
+          <div class="device-head"><div><h2 style="font-size:18px;margin:0">Pawprint</h2><p class="fine" style="margin:2px 0 0">Not connected</p></div><button type="button" class="btn btn-ink btn-sm">Connect</button></div>
+        </section>
+      </div>
+      <div class="panel mini-rail">
+        <section class="rail-sec">
+          <div class="device-head"><div><h2 style="font-size:18px;margin:0">Pawprint</h2><p class="fine" style="margin:2px 0 0"><span class="ring" aria-hidden="true"></span>Looking for it&hellip;</p></div><button type="button" class="btn btn-quiet btn-sm">Cancel</button></div>
+        </section>
+      </div>
+      <div class="panel mini-rail">
+        <section class="rail-sec">
+          <div class="device-head"><div><h2 style="font-size:18px;margin:0">Pawprint</h2><p class="fine" style="margin:2px 0 0"><span class="circuit" data-state="open"><i aria-hidden="true"></i><span>Lost the Bluetooth link</span></span></p></div><button type="button" class="btn btn-ink btn-sm">Reconnect</button></div>
+          <p class="fine" style="margin:10px 0 0">Rules are paused. Stop everything was applied because that is your setting for a lost link.</p>
+        </section>
+      </div>
+    </div>
+
+    <div class="stack">
+      <p class="fine" style="margin:0"><b>Dialog: Connect a Pawprint</b></p>
+      <div class="panel card-p">
+        <h2>Connect a Pawprint</h2>
+        <ol class="fine" style="font-size:14px;padding-left:1.2em;margin:10px 0 0">
+          <li>Turn the Pawprint on, then press and hold its button.</li>
+          <li>When the three shoulder lights alternate white and blue, it can be found: <span class="lamp alt" aria-label="alternating white and blue"><i></i><i></i><i></i></span></li>
+          <li>Pick it below.</li>
+        </ol>
+        <div style="margin-top:16px">
+          <div class="row-flex" style="padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)">
+            <span class="pp-dot" aria-hidden="true"></span>
+            <div class="grow"><b>Pawprint 1.1</b><div class="fine">47L120300 &middot; strong signal</div></div>
+            <button type="button" class="btn btn-ink btn-sm">Pair</button>
+          </div>
+          <div class="row-flex" style="padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);margin-top:8px">
+            <span class="pp-dot" style="opacity:.4" aria-hidden="true"></span>
+            <div class="grow"><b>Pawprint 1.0</b><div class="fine">47L120100 &middot; needs an update first</div></div>
+            <button type="button" class="btn btn-quiet btn-sm" disabled>Pair</button>
+          </div>
+        </div>
+        <p class="note warn">Version 1.0 has to be updated to 1.1 in the DG-LAB app first (Settings, Update Accessory Firmware). Update it there, then come back.</p>
+        <p class="note">A Pawprint that is paired with the DG-LAB app will not show up here until it is released from the app.</p>
+
+        <h3>Light colour</h3>
+        <p class="fine" style="margin:0 0 8px">The Pawprint's main indicator, so you can tell several apart. It is sent as soon as it connects.</p>
+        <div class="chipset" role="group" aria-label="Indicator colour">
+          <span class="pill on"><span class="pp-dot" style="background:#e8b923"></span>Yellow</span><span class="pill"><span class="pp-dot" style="background:#e5484d"></span>Red</span><span class="pill"><span class="pp-dot" style="background:#8f5ee0"></span>Purple</span><span class="pill"><span class="pp-dot" style="background:#3d7cf0"></span>Blue</span><span class="pill"><span class="pp-dot" style="background:#26b5c4"></span>Cyan</span><span class="pill"><span class="pp-dot" style="background:#3fbf7a"></span>Green</span>
+        </div>
+
+        <h3>If the link is lost</h3>
+        <div class="fld" style="max-width:340px"><span>When the Pawprint disconnects</span>
+          <select class="form-select form-select-sm"><option>Stop everything (recommended)</option><option>Cancel overrides</option><option>Do nothing</option></select>
+        </div>
+        <p class="fine" style="margin:10px 0 0">A button you rely on to stop things should never fail silently. Stopping needs no box, so it always works.</p>
+
+        <div class="row-flex" style="margin-top:20px;justify-content:space-between">
+          <button type="button" class="btn btn-quiet btn-sm">Forget this Pawprint</button>
+          <button type="button" class="btn btn-ink">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 3 -->
+<section class="screen" id="s3">
+  <h1 class="mk-h">Triggers</h1>
+  <p class="mk-lead">The Pawprint runs one trigger mode at a time, so the page asks for the mode first and shows only its settings. Everything is explained in the words of the person using it; the numbers on the wire stay out of sight.</p>
+
+  <div class="panel card-p">
+    <div class="seg modeset" id="modes" role="group" aria-label="Trigger mode">
+      <button type="button" class="on" data-m="m-bm">Button and motion</button>
+      <button type="button" data-m="m-rr">Random reaction</button>
+      <button type="button" data-m="m-ch">Chance</button>
+      <button type="button" data-m="m-ev">External voltage</button>
+      <button type="button" data-m="m-raw">Raw sensor</button>
+    </div>
+
+    <!-- button and motion -->
+    <div class="panel-mode on" id="m-bm">
+      <p class="fine" style="margin:0 0 4px">Watch the button, and either motion or tilt. Both can run at once; acceleration and tilt cannot (the Pawprint has one motion detector).</p>
+      <div class="mk-grid mk-2" style="margin-top:14px">
+        <div class="panel card-p" style="box-shadow:none">
+          <h2>Button</h2>
+          <div class="fld-grid">
+            <label class="fld"><span>Triggers when it is</span><select class="form-select form-select-sm"><option>Pressed</option><option>Released</option></select></label>
+            <label class="fld"><span>Must hold for</span><select class="form-select form-select-sm"><option>0 s</option><option>0.1 s</option><option>0.3 s</option><option>0.5 s</option><option>0.7 s</option></select></label>
+          </div>
+          <h3>While it is active</h3>
+          <div class="fld-grid">
+            <label class="fld"><span>Jump by</span><input class="form-control form-control-sm" value="20"></label>
+            <label class="fld"><span>Then climb to full in</span><select class="form-select form-select-sm"><option>20 s</option><option>10 s</option><option>1 min</option><option>Never</option></select></label>
+            <label class="fld"><span>On release, drop by</span><input class="form-control form-control-sm" value="50"></label>
+            <label class="fld"><span>Then fall to 0 in</span><select class="form-select form-select-sm"><option>20 s</option><option>10 s</option><option>1 min</option><option>Never</option></select></label>
+          </div>
+          <p class="fine" style="margin-top:12px">These shape the <b>parameter</b> (0 to 255), the strength of the trigger. A rule can use it to scale an override (see Rules).</p>
+        </div>
+
+        <div class="panel card-p" style="box-shadow:none">
+          <h2>Motion</h2>
+          <div class="seg" role="group" aria-label="Motion type" style="margin:10px 0 4px"><button type="button" class="on">Shake</button><button type="button">Tilt</button><button type="button">Off</button></div>
+          <div class="fld-grid">
+            <label class="fld"><span>Triggers when motion is</span><select class="form-select form-select-sm"><option>Above</option><option>Below</option></select></label>
+            <label class="fld"><span>This threshold (0 to 400)</span><input class="form-control form-control-sm" value="100"></label>
+            <label class="fld"><span>Must last</span><select class="form-select form-select-sm"><option>0.3 s</option></select></label>
+            <label class="fld"><span>Must stay calm for</span><select class="form-select form-select-sm"><option>0.6 s</option></select></label>
+            <label class="fld"><span>Full strength at</span><input class="form-control form-control-sm" value="100 beyond it"></label>
+          </div>
+          <p class="fine" style="margin-top:12px"><b>Tilt</b> shows a window for each of X, Y and Z, and a button to measure your posture. See the last screen.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- random reaction -->
+    <div class="panel-mode" id="m-rr">
+      <p class="fine" style="margin:0">The lights turn green after a random wait. Press the button in time and nothing happens. Miss it and the lights flash red and the rule runs. Pressing again clears it.</p>
+      <div class="fld-grid">
+        <label class="fld"><span>Random wait before green, from</span><select class="form-select form-select-sm"><option>30 s</option></select></label>
+        <label class="fld"><span>to</span><select class="form-select form-select-sm"><option>50 s</option></select></label>
+        <label class="fld"><span>Time to press once it is green</span><select class="form-select form-select-sm"><option>10 s</option></select></label>
+      </div>
+      <h3>While it is missed</h3>
+      <div class="fld-grid">
+        <label class="fld"><span>Jump by</span><input class="form-control form-control-sm" value="20"></label>
+        <label class="fld"><span>Then climb to full in</span><select class="form-select form-select-sm"><option>20 s</option></select></label>
+        <label class="fld"><span>When cleared, drop by</span><input class="form-control form-control-sm" value="50"></label>
+        <label class="fld"><span>Then fall to 0 in</span><select class="form-select form-select-sm"><option>20 s</option></select></label>
+      </div>
+      <div class="row-flex" style="margin-top:16px"><span class="fine">What the lights do:</span><span class="lamp green"><i></i><i></i><i></i></span><span class="fine">waiting to be pressed</span><span class="lamp red"><i></i><i></i><i></i></span><span class="fine">missed</span></div>
+    </div>
+
+    <!-- chance -->
+    <div class="panel-mode" id="m-ch">
+      <p class="fine" style="margin:0">Each press may trigger one of up to six outcomes, by chance. The odds do not have to add up to 100%: what is left over means nothing happens. After every press the button rests, with its lights white.</p>
+      <div style="margin-top:16px;max-width:620px">
+        <div class="bar-prob"><select class="form-select form-select-sm"><option>Surge</option></select><div class="meter"><i class="fill" style="width:30%"></i></div><span class="mono">30%</span></div>
+        <div class="bar-prob"><select class="form-select form-select-sm"><option>Next item</option></select><div class="meter"><i class="fill" style="width:40%"></i></div><span class="mono">40%</span></div>
+        <div class="bar-prob"><select class="form-select form-select-sm"><option>Pick an outcome</option></select><div class="meter"><i class="fill" style="width:0%"></i></div><span class="mono">0%</span></div>
+        <div class="meter" style="margin-top:18px;height:16px"><i class="fill" style="width:70%;background:var(--ink)"></i></div>
+        <div class="scale"><span>70% something happens</span><span>30% nothing happens</span></div>
+      </div>
+      <div class="fld-grid"><label class="fld"><span>Rest after every press</span><select class="form-select form-select-sm"><option>10 min</option></select></label></div>
+      <p class="note">If the odds add up to more than 100%, the page trims the last ones and says so before saving, as the Pawprint would.</p>
+    </div>
+
+    <!-- external voltage -->
+    <div class="panel-mode" id="m-ev">
+      <p class="note warn" style="margin:0 0 14px"><b>Experimental.</b> Do not charge the Pawprint while using this mode, and check the polarity of what you connect. The hardware limit is 3.0 V. The guide in the protocol repository shows a safe first test with a potentiometer.</p>
+      <div style="max-width:640px">
+        <p class="fine" style="margin:0 0 8px">The rule runs when the voltage goes <b>outside</b> the target range.</p>
+        <div class="meter" style="margin-top:22px"><i class="win" style="left:23.3%;width:23.3%"></i><i class="val" style="left:66%"></i></div>
+        <div class="scale"><span>0 V</span><span>0.49&ndash;0.98 V target</span><span>2.1 V</span></div>
+        <div class="fld-grid">
+          <label class="fld"><span>Target from</span><input class="form-control form-control-sm" value="0.49 V"></label>
+          <label class="fld"><span>to</span><input class="form-control form-control-sm" value="0.98 V"></label>
+          <label class="fld"><span>Full strength this far outside</span><input class="form-control form-control-sm" value="0.35 V"></label>
+          <label class="fld" style="grid-column: span 2"><span>Input</span><select class="form-select form-select-sm"><option>High level (built-in pull-up)</option><option>High impedance (your own source)</option></select></label>
+        </div>
+        <p class="fine" style="margin-top:12px">Readings are in steps of 0.07 V with an error of about 5%, so a switch works better than an analogue sensor.</p>
+      </div>
+    </div>
+
+    <!-- raw -->
+    <div class="panel-mode" id="m-raw">
+      <p class="fine" style="margin:0 0 10px">No trigger runs on the Pawprint. It reports every sensor ten times a second, and rules are decided by this program: button, acceleration, X, Y and Z angle, and voltage. This is the most flexible mode, for conditions the built-in ones cannot express (a held button <i>and</i> a tilt, for example). The Live screen shows exactly this feed.</p>
+      <p class="note">Rules in this mode are written as conditions on those readings. They are not mocked here: they are a larger step than the other four modes, and the first version would not need them.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 4 -->
+<section class="screen" id="s4">
+  <h1 class="mk-h">Rules</h1>
+  <p class="mk-lead">A rule says <b>when</b> something happens on the Pawprint and <b>what the console does</b>. Actions are the ones the console already has, so every limit still applies. The event number the Pawprint needs is handed out automatically.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div>
+      <div class="rule crit">
+        <div class="when"><b>Button pressed<span class="ev">event 1</span></b><small>Button and motion</small></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="do"><b>Stop everything</b><small>Both channels to 0, nothing queued. Needs no box.</small></div>
+        <button type="button" class="btn btn-quiet btn-sm">Edit</button>
+      </div>
+      <div class="rule">
+        <div class="when"><b>Shake above 100<span class="ev">event 2</span></b><small>Button and motion</small></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="do"><b>Run override &ldquo;Surge&rdquo;</b><small>Channel A, +8 for 5 s</small></div>
+        <button type="button" class="btn btn-quiet btn-sm">Edit</button>
+      </div>
+      <div class="rule" style="border-color:var(--pp);box-shadow:0 0 0 3px var(--pp-soft)">
+        <div class="when"><b>Tilt out of the window<span class="ev">event 3</span></b><small>Strength follows how far you tilt</small></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="do"><b>Add up to +20 to channel B</b><small>By strength, while it lasts</small></div>
+        <button type="button" class="btn btn-ink btn-sm">Editing</button>
+      </div>
+      <div class="rule">
+        <div class="when"><b>Reaction missed<span class="ev">event 4</span></b><small>Random reaction mode (not the active one)</small></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="do"><b>Run override &ldquo;Reminder&rdquo;</b><small>Both channels, +6 for 8 s</small></div>
+        <button type="button" class="btn btn-quiet btn-sm">Edit</button>
+      </div>
+      <button type="button" class="btn btn-quiet" style="margin-top:12px">+ Add a rule</button>
+      <p class="fine" style="margin-top:14px">The red outline marks rules that stop things, so they are easy to find. A rule for a mode that is not running is kept but greyed out.</p>
+    </div>
+
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>Edit rule: tilt out of the window</h2>
+        <div class="fld-grid">
+          <label class="fld"><span>When</span><select class="form-select form-select-sm"><option>Tilt out of the window</option></select></label>
+          <label class="fld"><span>Do</span><select class="form-select form-select-sm"><option>Add to a channel by strength</option><option>Run an override preset</option><option>Change the level by a step</option><option>Next or previous item</option><option>Pause or resume</option><option>Start or stop the session</option><option>Stop everything</option></select></label>
+          <label class="fld"><span>Channel</span><select class="form-select form-select-sm"><option>B</option><option>A</option><option>Both</option></select></label>
+          <label class="fld"><span>Strength 0 gives</span><input class="form-control form-control-sm" value="+0"></label>
+          <label class="fld"><span>Full strength gives</span><input class="form-control form-control-sm" value="+20"></label>
+        </div>
+        <h3>What that looks like</h3>
+        <svg class="plot" viewBox="0 0 400 120" role="img" aria-label="Strength from 0 to 255 maps in a straight line to a change from 0 to plus 20">
+          <line x1="40" y1="100" x2="380" y2="100" stroke="var(--line-strong)"/><line x1="40" y1="10" x2="40" y2="100" stroke="var(--line-strong)"/>
+          <path d="M40 100 L380 20" stroke="var(--pp)" stroke-width="3" fill="none"/>
+          <circle cx="174" cy="68" r="5" fill="var(--ink)"/>
+          <text x="150" y="50" font-size="12" fill="var(--ink)">strength 100 gives +7.8</text>
+          <text x="40" y="116" font-size="11" fill="var(--ink-2)">0</text><text x="366" y="116" font-size="11" fill="var(--ink-2)">255</text>
+          <text x="6" y="24" font-size="11" fill="var(--ink-2)">+20</text><text x="14" y="104" font-size="11" fill="var(--ink-2)">0</text>
+        </svg>
+        <p class="fine">The Pawprint measures the strength (0 to 255) and the console turns it into a change to the level, updating it as the strength moves. If more than one rule is active on a channel, the largest wins.</p>
+        <div class="row-flex" style="justify-content:space-between;margin-top:16px"><button type="button" class="btn btn-quiet btn-sm">Delete rule</button><button type="button" class="btn btn-ink">Save rule</button></div>
+      </div>
+
+      <div class="panel card-p">
+        <h2>Limits that always apply</h2>
+        <ul>
+          <li>A level never goes above the max intensity, or above the app's limit for that channel.</li>
+          <li>The most any Pawprint rule may add:
+            <select class="form-select form-select-sm" style="display:inline-block;width:auto;margin-left:6px"><option>+20</option><option>+10</option><option>+5</option><option>+40</option></select>
+            <span class="fine">Larger values in a rule are trimmed to this.</span></li>
+          <li>Rules can never be started while no box is connected, except Stop.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================== 5 -->
+<section class="screen" id="s5">
+  <h1 class="mk-h">Live and calibrate</h1>
+  <p class="mk-lead">What the Pawprint is sensing right now, so thresholds can be set by looking rather than guessing. The same view is the log of everything the Pawprint reported.</p>
+
+  <div class="mk-grid mk-2" style="align-items:start">
+    <div class="stack">
+      <div class="panel card-p">
+        <div class="row-flex" style="justify-content:space-between"><h2 style="margin:0">Live readings</h2><span class="fine">10 times a second</span></div>
+
+        <div class="row-flex" style="margin-top:16px"><b>Button</b><span class="pill" id="liveBtn">Released</span></div>
+
+        <h3>Acceleration</h3>
+        <div class="meter"><i class="fill" id="liveAcc" style="width:20%"></i><i class="mark" style="left:25%"></i></div>
+        <div class="scale"><span>0</span><span>threshold 100</span><span>400</span></div>
+
+        <h3>Angle</h3>
+        <div class="axis"><b>X</b><div class="meter"><i class="win" style="left:57%;width:23%"></i><i class="val" id="liveX" style="left:60%"></i></div><span class="num mono" id="numX">10</span></div>
+        <div class="axis"><b>Y</b><div class="meter"><i class="win" style="left:62%;width:4%"></i><i class="val" id="liveY" style="left:50%"></i></div><span class="num mono" id="numY">0</span></div>
+        <div class="axis"><b>Z</b><div class="meter"><i class="win" style="left:75%;width:8%"></i><i class="val" id="liveZ" style="left:40%"></i></div><span class="num mono" id="numZ">-25</span></div>
+        <div class="scale" style="margin-left:34px"><span>&minus;128</span><span>0</span><span>127</span></div>
+        <p class="fine" style="margin-top:10px">The shaded part is the window that counts as &ldquo;still&rdquo;. The reading leaving it triggers.</p>
+
+        <h3>External voltage</h3>
+        <div class="meter"><i class="win" style="left:23.3%;width:23.3%"></i><i class="val" id="liveV" style="left:66%"></i></div>
+        <div class="scale"><span>0 V</span><span>target 0.49&ndash;0.98 V</span><span>2.1 V</span></div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel card-p">
+        <h2>Measure my posture</h2>
+        <p class="fine">For tilt rules. Take the posture you want to hold, then keep it as still as you can while the Pawprint measures. The lights tell you which part you are in.</p>
+        <div style="margin-top:12px">
+          <div class="step"><span class="n">1</span><div class="grow"><b>Get ready</b><div class="fine">3 seconds</div></div><span class="lamp green"><i></i><i></i><i></i></span></div>
+          <div class="step now"><span class="n">2</span><div class="grow"><b>Hold still</b><div class="fine">10 seconds &middot; 6 s left</div><div class="meter" style="margin-top:8px"><i class="fill" style="width:40%"></i></div></div><span class="lamp yellow"><i></i><i></i><i></i></span></div>
+          <div class="step"><span class="n">3</span><div class="grow"><b>Result</b><div class="fine">X &minus;12 to 18 &middot; Y &minus;5 to 6 &middot; Z 40 to 61</div></div></div>
+        </div>
+        <p class="note">Measuring stops the current trigger mode, so the page says so before it starts and starts the mode again afterwards.</p>
+        <div class="row-flex" style="justify-content:flex-end;margin-top:14px"><button type="button" class="btn btn-quiet">Cancel</button><button type="button" class="btn btn-ink">Use these windows</button></div>
+      </div>
+
+      <div class="panel card-p">
+        <h2 style="margin-bottom:8px">What the Pawprint reported</h2>
+        <div class="log" id="evlog">
+          <div><time>14:32:19</time><span><b>Strength 112</b> &middot; tilt, channel B +8.8</span></div>
+          <div><time>14:32:11</time><span><b>Tilt out of the window</b> started &middot; rule 3</span></div>
+          <div><time>14:31:48</time><span><b>Shake above 100</b> &middot; ran &ldquo;Surge&rdquo; on channel A</span></div>
+          <div><time>14:30:02</time><span><b>Battery</b> 76%</span></div>
+          <div><time>14:29:40</time><span><b>Connected</b> &middot; button and motion mode</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<script src="../web/vendor/jquery/jquery.min.js"></script>
+<script>
+  (function () {
+    function show(id) {
+      $('.screen').removeClass('on'); $('#' + id).addClass('on');
+      $('#tabs button').each(function () { $(this).toggleClass('on', $(this).data('s') === id); });
+      try { history.replaceState(null, '', '#' + id); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    $('#tabs').on('click', 'button', function () { show($(this).data('s')); });
+    $('#modes').on('click', 'button', function () {
+      var m = $(this).data('m');
+      $('#modes button').removeClass('on'); $(this).addClass('on');
+      $('.panel-mode').removeClass('on'); $('#' + m).addClass('on');
+    });
+    var h = location.hash.replace('#', '');
+    if (/^s[1-5]$/.test(h)) show(h);
+    var mm = new URLSearchParams(location.search).get('mode');
+    if (mm) $('#modes button[data-m="m-' + mm + '"]').trigger('click');
+
+    // The live readings move a little, so the screen reads as a live feed. Nothing else on the page moves.
+    if (!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      var t = 0;
+      setInterval(function () {
+        t += 0.1;
+        var pct = function (v) { return (50 + v / 255 * 100).toFixed(1) + '%'; };
+        var x = 10 + 22 * Math.sin(t * 1.1), y = 4 * Math.sin(t * 0.7), z = -25 + 30 * Math.sin(t * 0.5 + 1);
+        $('#liveX').css('left', pct(x)); $('#numX').text(Math.round(x));
+        $('#liveY').css('left', pct(y)); $('#numY').text(Math.round(y));
+        $('#liveZ').css('left', pct(z)); $('#numZ').text(Math.round(z));
+        $('#liveAcc').css('width', (18 + 14 * Math.abs(Math.sin(t * 2.3))).toFixed(1) + '%');
+        $('#liveV').css('left', (66 + 3 * Math.sin(t)).toFixed(1) + '%');
+        var down = Math.sin(t * 0.8) > 0.8;
+        $('#liveBtn').toggleClass('on', down).text(down ? 'Pressed' : 'Released');
+      }, 100);
+    }
+  })();
+</script>
+</body>
+</html>
