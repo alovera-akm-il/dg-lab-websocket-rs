@@ -112,12 +112,14 @@ Files are plain JSON, so you can copy, back up or edit them. One dropped in by h
 
 ## Pawprints
 
-A Pawprint is DG-LAB's wireless button: it senses presses, movement and tilt. The console connects to Pawprints itself over Bluetooth (not through the DG-LAB app), keeps the ones you have paired, and shows their live readings. **Rules that act on a box come next** (`docs/RESEARCH.md`, section 6.16); today nothing a Pawprint does can change a level.
+A Pawprint is DG-LAB's wireless button: it senses presses, movement and tilt. The console connects to Pawprints itself over Bluetooth (not through the DG-LAB app), keeps the ones you have paired, shows their live readings, and runs **rules** that turn those readings into things on the console.
 
 - **Pair one.** Switch it on and hold its button until the three lights alternate white and blue. Click the **Pawprint** chip in the top bar, open the **Pawprints** tab, choose **Look for Pawprints**, then **Pair and save**. A Pawprint talks to one program at a time, so disconnect it in the DG-LAB app first.
 - **Saved by address.** Every Pawprint advertises the same name, so each is saved by its Bluetooth address, with a name you give it and a **Connect by itself** switch. A saved one is looked for every few seconds and connects when it switches on. **Identify** flashes its lights so you can tell which is which.
 - **Live readings.** The **Live readings** tab shows the button, movement (one number, no direction), the three tilt angles and the voltage input, ten times a second, for the last 30 seconds.
-- **If the link drops** the page says so and the console looks for it again. A link is counted as down after a second of silence once the system confirms it.
+- **Rules.** A rule watches one Pawprint for one or more conditions and does one thing. Conditions: button pressed, held, or pressed several times; shaken above a level; not moved for a while; tilted (per axis: outside a range, above the top only, or below the bottom only); the voltage input out of range; a press with a chance of P in 100. Join several with **all of them** or **any of them**, optionally held together for a time. Actions: stop everything; pause, play, next or previous; start or pause the session; a **temporary change** (an override); **strength follows the reading**; cancel the temporary change; change the base level; **creep** the base level. Make them in the **Rules** tab, see them in the panel under Override, and drag the dashed limit lines on the **Live readings** charts to change a limit.
+- **Rules are safe by design.** Every action is a command the page could send, so every cap and the Stop button still apply. **Rules start off every time the console starts** (the switch is in the left column) and a Pawprint that connects by itself never switches them on; off means they only log what they would do. A new rule starts as a **dry run**. The Pawprints may add at most a set amount to a channel in total (default +25; reductions are never limited). Each rule can have a cooldown and a maximum number of times.
+- **If the link drops** the page says so and the console looks for it again. A link is counted as down after a second of silence once the system confirms it. If that Pawprint has rules, the console does what you chose in the **Safety** tab: stop everything (the default), keep going and hand back what its rules added, or lower every channel by 10.
 
 It needs BlueZ (the `bluetooth` service) on the computer that runs the console, and building with Bluetooth needs the D-Bus development files (`libdbus-1-dev` on Debian and Ubuntu). To build without it: `cargo build --no-default-features`. `--sim-pawprint` shows the whole page without hardware.
 
@@ -183,7 +185,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-207 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
+235 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 
