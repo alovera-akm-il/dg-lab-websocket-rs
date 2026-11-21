@@ -38,6 +38,7 @@ dgctl.py mode A loop
 dgctl.py play A                       # start channel A
 dgctl.py override A +10 8             # for 8 seconds, add 10 to channel A's level
 dgctl.py stop                         # EMERGENCY STOP
+dgctl.py --detect                     # which devices are connected (exits 1 if none)
 dgctl.py boxes                        # with more than one box: which are there (then use --box, see Several boxes)
 ```
 
@@ -64,7 +65,7 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 - **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
 - **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
 - **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
-- **Loading never starts anything.** `load` and `session load` leave things stopped. Nothing saved holds a level.
+- **Loading never starts anything.** `load` and `session load` leave things stopped. A playlist holds no level; a **session** does: `session load` sets the base level of every channel of every connected box that the session has one for, held to the channel's limit. A load that would raise a level by more than 30 is refused unless you add `--yes`, like any other big raise, and says which channel.
 - **Base levels follow the box.** When a box connects, its current level becomes the base, so a freshly connected box is never jerked to a stored value.
 
 ## Writing times, levels and names
@@ -100,6 +101,7 @@ Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override
 
 | Command | What it does |
 | --- | --- |
+| `detect` (or `--detect`) | The devices the apps report as connected over Bluetooth, one line each. Sends nothing; exits 1 if there are none. `detect --json` prints them as JSON. See [Finding out what is connected](#finding-out-what-is-connected). |
 | `status` | The box, how quickly the app answers (or "not responding for N s"), max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
 | `watch` | Live one-line progress that refreshes until Ctrl-C. Piped, it prints a new line when something changes. |
 | `playlist [A\|B\|both]` | The items of a playlist with the level each one outputs. `>` marks the one playing. |
@@ -107,6 +109,31 @@ Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override
 | `saved` | Saved playlists, sessions and override presets. |
 
 The **circuit status** on each channel line is what the box reports about that channel's output: `no output`, `open circuit` (an electrode is off, a lead is unplugged or there is no contact), `normal`, `output fault` or `blocked`. It is shown only when the box has reported one, and it is information, not a warning: nothing is stopped because of it.
+
+### Finding out what is connected
+
+`dgctl.py --detect` (or `dgctl.py detect`) asks which devices the DG-LAB apps report as connected over Bluetooth, and sends nothing:
+
+```
+$ dgctl.py --detect
+2 devices connected through 1 app:
+  box-1 Box 1        COYOTE (Coyote 3.0)    ID IDzSTKAL   app 8030bfcb   battery not reported
+  box-2 Box 2        COYOTE (Coyote 2.0)    ID VPHsTkik   app 8030bfcb   battery not reported
+```
+
+Each line is one device:
+
+| Column | Meaning |
+| --- | --- |
+| box key and name | The box this program drives it as (`box-1`, and the name you gave it). A dash for a device this program cannot drive, which is listed too, with "not driven by this program" beside its type (an Opossum vibration controller, say). |
+| name and type | What the app calls it (a real box is named `COYOTE` whatever its model) and what it is: Coyote 3.0 or 2.0, or the raw type for anything else. |
+| ID | The ID the app gave it. The program finds a box again by this ID after a restart, so it is what to look for in the log. |
+| app | Which phone's app it is connected through, when there are several. |
+| battery | A percentage, or "not reported" when the app has not read it (it sends 0 until it does). |
+
+Only devices that are connected over Bluetooth are listed. A box the program has met before but that is not connected now is not (use `boxes` for those). With nothing connected it says why, either no app is connected or the app has no device, and exits with code **1**; with at least one it exits **0**. That makes it a test a script can use, for example to wait for a box (see Using it in scripts).
+
+`dgctl.py detect --json` prints the same list as JSON, one object per device with `app`, `slotId`, `name`, `type`, `label`, `box` (the box key, or null) and `battery`. `--detect` is a flag, so it takes no command after it; for JSON use the `detect` command.
 
 ### Levels
 
@@ -160,7 +187,7 @@ A session runs both playlists together for a set length, or until stopped. The c
 | `session pause` | Pause both. |
 | `session stop` | Stop both and rewind the clock. |
 | `session length <T>` | Set the length, for example `session length 45m` or `session length off`. |
-| `session save <name>` / `session load <name>` | Save the session (both playlists and the length), or load one (stopped). |
+| `session save <name>` / `session load <name>` | Save the session: for every channel of every box, the base level, the playlist and its play order, and the length. Or load one: it sets all of those and stays stopped. A load that raises a level by more than 30 needs `--yes`. With one box a session holds its two channels; with more, each box's. |
 | `session status` | Name, state and clock. |
 | `delete session <name>` | Delete a saved session. |
 
@@ -272,6 +299,7 @@ Each action in the page and the command that does it:
 | Max intensity | `max` |
 | Theme, default item length | `theme`, `prefs` |
 | See the state | `status`, `watch`, `playlist`, `saved` |
+| See which devices are connected | `detect`, `--detect` |
 
 The page's remembered override form (the last values typed into it) is the only thing without its own command; it is a convenience of the page. `raw` can set it.
 
@@ -297,6 +325,7 @@ $dgctl override A +6 10
 
 Notes for scripts:
 
+- To wait for a box before doing anything: `until dgctl.py --detect >/dev/null; do sleep 2; done`.
 - A script is not watching. Put `trap 'python3 .../dgctl.py stop' EXIT INT TERM` at the top if a failure should stop the output.
 - `status --json` gives the full state for `jq`: `dgctl.py status --json | jq '.channels.A.level'`.
 - Use `--yes` deliberately and sparingly. Without it, a script that asks for a big jump fails safely instead.
@@ -307,7 +336,7 @@ Notes for scripts:
 | Code | Meaning |
 | --- | --- |
 | 0 | Done, and the state showed it |
-| 1 | Not done: the box is not ready, a safety check refused, the name was not found, or the server did not show the change in time |
+| 1 | Not done: the box is not ready, `--detect` found no device, a safety check refused, the name was not found, or the server did not show the change in time |
 | 2 | The command line was wrong (the message says how) |
 | 3 | Could not connect to the server, or the connection was lost |
 

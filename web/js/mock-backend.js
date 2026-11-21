@@ -381,7 +381,9 @@
     saveSession: function (a) {
       var name = String(a.name || '').trim().slice(0, 40);
       if (!name || !CHS.some(function (ch) { return state.playlists[ch].items.length; })) return;
-      var entry = { name: name, length: state.session.length, A: snapPlaylist(state.playlists.A), B: snapPlaylist(state.playlists.B) };
+      // a session keeps each channel's base level too
+      var snap = function (ch) { var p = snapPlaylist(state.playlists[ch]); p.base = state.channels[ch].base; return p; };
+      var entry = { name: name, length: state.session.length, A: snap('A'), B: snap('B') };
       var old = findSaved('sessions', name);
       if (old) state.saved.sessions[state.saved.sessions.indexOf(old)] = entry; else state.saved.sessions.push(entry);
       state.session.name = name;
@@ -390,7 +392,10 @@
     loadSession: function (a) {
       var s = findSaved('sessions', a.name);
       if (!s) return;
-      CHS.forEach(function (ch) { cancelOverride(ch); fill(state.playlists[ch], s[ch]); state.playlists[ch].name = null; });
+      CHS.forEach(function (ch) {
+        cancelOverride(ch); fill(state.playlists[ch], s[ch]); state.playlists[ch].name = null;
+        if (s[ch].base != null) state.channels[ch].base = Math.min(s[ch].base, state.channels[ch].cap);
+      });
       state.session.length = s.length; state.session.name = s.name;
       state.session.status = 'stopped'; state.session.elapsed = 0;   // loading never starts output
     },

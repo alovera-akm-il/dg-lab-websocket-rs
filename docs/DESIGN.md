@@ -15,7 +15,7 @@ A personal tool, used at home on the local Wi-Fi, to drive a DG-LAB Coyote 3.0 t
 ## Model
 
 - **Two channels, A and B**, each with its own **playlist**, **base level** and optional **override**.
-- **Base level**: set by the person with the slider or buttons. Never saved, never restored.
+- **Base level**: set by the person with the slider or buttons. Not saved with a playlist. A saved *session* keeps it, and loading the session sets it (held to the channel's limit; a big raise asks first).
 - **Item**: a waveform, a duration and a **level relative to the base** ("Base", "+6", "-4"). Output while it plays is `clamp(base + item level, 0, max intensity)`.
 - **Play order** per playlist: once, loop or shuffle.
 - **Session**: both playlists run together for a length (or until stopped). Start, pause, resume, stop. The clock pauses only when an override holds a channel and nothing else is playing.
@@ -25,7 +25,7 @@ A personal tool, used at home on the local Wi-Fi, to drive a DG-LAB Coyote 3.0 t
 ## Rules that must hold
 
 - **Loading never starts output.** Loading a playlist or session leaves everything stopped.
-- **Nothing saved can restore an intensity.** Base levels are never stored.
+- **Only a session can restore an intensity.** A playlist never holds a level. A session holds each connected box's base levels, and loading it sets them, clamped to each channel's cap, with a confirmation when one rises by more than 30. Loading still never starts output.
 - **Replacing unsaved work asks first.** Loading over a playlist or session that is unsaved or edited shows a confirm dialog.
 - **Stop is always visible** (header, red, `Esc`). It stops the session and playback, cancels overrides and sets both base levels to 0.
 - **Presets load into the form and never fire.** An override only runs when "Send override" is pressed.

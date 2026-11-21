@@ -570,17 +570,42 @@
       var total = s.items.reduce(function (a, it) { return a + it.dur; }, 0);
       return count(s.items.length) + ', ' + fmtLong(total) + ', ' + MODE_LABEL[s.mode];
     }
-    if (kind === 'sessions') return fmtSessLen(s.length) + '. A has ' + count(s.A.items.length) + ', B has ' + count(s.B.items.length) + '.';
+    if (kind === 'sessions') {
+      var boxes = sessionBoxes(s), many = boxes.length > 1;
+      return fmtSessLen(s.length) + '. ' + boxes.map(function (b) {
+        return (many ? b.name + ': ' : '') + CHS.map(function (ch) { return ch + ' ' + count(b[ch].items.length) + (b[ch].base != null ? ' at ' + b[ch].base : ''); }).join(', ') + '.';
+      }).join(' ');
+    }
     var t = (s.ch === 'AB' ? 'A+B' : s.ch) + ' ' + fmtDelta(s.delta) + ' for ' + fmt(s.dur);
     if (s.every) t += ', every ' + fmt(s.every) + (s.times ? ', ' + s.times + ' runs' : ', until cancelled');
     return t;
+  }
+
+  /** The boxes of a saved session with their channels. The first box's are the session's own A and B. */
+  function sessionBoxes(s) {
+    var first = state.boxes[0];
+    return [{ key: first.key, name: first.name, A: s.A, B: s.B }].concat((s.boxes || []).map(function (b) { return { key: b.key, name: b.name, A: b.A, B: b.B }; }));
+  }
+  var BIG_RAISE = 30;   // a load that raises a level by more than this asks first, as dgctl does
+  /** What loading this session would raise by more than BIG_RAISE, as sentences, for the boxes that are connected. */
+  function sessionRaises(saved) {
+    var out = [];
+    sessionBoxes(saved).forEach(function (sb) {
+      var b = boxByKey(sb.key);
+      if (!b || !b.connected) return;
+      CHS.forEach(function (ch) {
+        var to = sb[ch].base == null ? null : Math.min(sb[ch].base, b.channels[ch].cap), from = b.channels[ch].base;
+        if (to != null && to - from > BIG_RAISE) out.push((state.multi ? b.name + ' channel ' : 'channel ') + ch + ' from ' + from + ' to ' + to);
+      });
+    });
+    return out;
   }
 
   /** The saved thing this dropdown is attached to: the channel's playlist, or the session. */
   function ownerOf(kind, ch) { return kind === 'playlists' ? pl(ch) : kind === 'sessions' ? state.session : null; }
   function ownerEmpty(kind, ch) {
     if (kind === 'playlists') return !pl(ch).items.length;
-    if (kind === 'sessions') return !CHS.some(function (c) { return pl(c).items.length; });
+    if (kind === 'sessions') return !state.boxes.some(function (b) { return CHS.some(function (c) { return b.playlists[c].items.length; }); });
     return false;
   }
 
@@ -629,12 +654,20 @@
     var lost = p.name ? 'Your edits to ' + p.name + ' have not been saved.' : 'The ' + p.items.length + ' items on channel ' + ch + ' are not saved.';
     askConfirm('Replace the channel ' + ch + ' playlist?', lost + (p.status !== 'stopped' ? ' Playback on channel ' + ch + ' will stop.' : ''), 'Replace', go);
   }
+  /**
+   * Loading a session sets the base level, playlist and play order of every channel it holds, and the length. It starts
+   * nothing. Ask first when that would throw away work that is not saved, or raise a level by a lot.
+   */
   function loadSession(name) {
-    var s = state.session, have = CHS.some(function (ch) { return pl(ch).items.length; });
-    var go = function () { sendThen('loadSession', { name: name }, 'Loaded ' + name + '. Press Start session when you are ready.'); };
-    if (!have || (s.name && !s.dirty)) { go(); return; }
-    var lost = s.name ? 'Your edits to ' + s.name + ' have not been saved.' : 'The current playlists are not saved as a session.';
-    askConfirm('Replace both playlists?', lost + (s.status === 'running' || s.status === 'paused' ? ' The session will stop.' : ''), 'Replace', go);
+    var saved = findSaved('sessions', name), s = state.session;
+    var have = state.boxes.some(function (b) { return CHS.some(function (ch) { return b.playlists[ch].items.length; }); });
+    var go = function () { sendThen('loadSession', { name: name }, 'Loaded ' + name + ': the base levels, playlists and length are set. Press Start session when you are ready.'); };
+    var notes = [], raises = saved ? sessionRaises(saved) : [];
+    if (have && !(s.name && !s.dirty)) notes.push(s.name ? 'Your edits to ' + s.name + ' have not been saved.' : 'The current playlists are not saved as a session.');
+    if (raises.length) notes.push('Loading it raises ' + raises.join(', ') + '. Nothing plays until you start the session.');
+    if (!notes.length) { go(); return; }
+    if (s.status === 'running' || s.status === 'paused') notes.push('The session will stop.');
+    askConfirm(raises.length ? 'Load this session?' : 'Replace the playlists?', notes.join(' '), raises.length ? 'Load' : 'Replace', go);
   }
 
   function openSave(kind, ch) {
@@ -648,7 +681,8 @@
   function updateSaveHint() {
     if (!saveCtx) return;
     var name = $('#saveName').val().trim(), exists = name && findSaved(saveCtx.kind, name);
-    $('#saveHint').text(exists ? 'A ' + KIND_NOUN[saveCtx.kind] + ' with this name exists. Saving replaces it.' : '');
+    var what = saveCtx.kind === 'sessions' ? 'Keeps the base level, playlist and play order of every channel, and the length. Levels are kept for the boxes that are connected.' : '';
+    $('#saveHint').text(exists ? 'A ' + KIND_NOUN[saveCtx.kind] + ' with this name exists. Saving replaces it.' + (what ? ' ' + what : '') : what);
     $('#btnSaveGo').text(exists ? 'Replace' : 'Save').prop('disabled', !name);
   }
 
@@ -722,10 +756,11 @@
 
   // ---------- session ----------
   function renderSession() {
-    var s = state.session, a = pl('A').items.length, b = pl('B').items.length;
+    var s = state.session, a = state.boxes.reduce(function (n, bx) { return n + bx.playlists.A.items.length; }, 0), b = state.boxes.reduce(function (n, bx) { return n + bx.playlists.B.items.length; }, 0);
     var tag = s.name ? '<span class="pl-loaded">' + esc(s.name) + '</span>' + (s.dirty ? ' (edited)' : '') + '. ' : (a || b ? 'Not saved. ' : '');
-    $('#sessSummary').html(tag + (state.multi ? esc(viewBox().name) + ': ' : '') + 'A has ' + count(a) + ', B has ' + count(b) + '.');
-    $('#sessMenu').prop('hidden', state.multi);   // a saved session holds the first box's playlists only, for now
+    $('#sessSummary').html(tag + state.boxes.map(function (bx) {
+      return (state.multi ? esc(bx.name) + ': ' : '') + 'A has ' + count(bx.playlists.A.items.length) + ', B has ' + count(bx.playlists.B.items.length) + '.';
+    }).join(' '));
     $('#sessLen span').text(fmtSessLen(s.length));
     var label = s.status === 'running' ? 'Pause session' : s.status === 'paused' ? 'Resume session' : 'Start session';
     $('#btnPlay span').text(label);
@@ -1288,8 +1323,8 @@
       var p = pl(ch);
       update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, capOf(ch), vmax, viewKey, state.multi, viewBox().type], function () { renderList(ch); });
     });
-    update('menus', [state.saved, state.session.name, state.session.dirty, CHS.map(function (ch) { var p = pl(ch); return [p.name, p.dirty, p.items.length]; })], renderMenus);
-    update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, state.multi, viewKey, CHS.map(function (ch) { return pl(ch).items.length; })], renderSession);
+    update('menus', [state.saved, state.session.name, state.session.dirty, state.boxes.map(function (bx) { return CHS.map(function (ch) { var p = bx.playlists[ch]; return [p.name, p.dirty, p.items.length]; }); }), state.boxes.map(function (bx) { return bx.key + bx.name; })], renderMenus);
+    update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, state.multi, viewKey, state.boxes.map(function (bx) { return CHS.map(function (ch) { return bx.playlists[ch].items.length; }); }), state.boxes.map(function (bx) { return bx.name; })], renderSession);
     if (!prefsApplied) {      // first state: seed the forms from the preferences saved in config.json
       prefsApplied = true;
       var pf = state.prefs;

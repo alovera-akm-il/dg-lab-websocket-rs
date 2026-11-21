@@ -37,6 +37,21 @@ pub struct SavedPlaylist {
 pub struct SavedChannel {
     pub mode: Mode,
     pub items: Vec<SavedEntry>,
+    /// The channel's base level when the session was saved. Absent in a session saved before levels were kept, and for a
+    /// box that was not connected at the time; loading leaves the level alone in both cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<u32>,
+}
+
+/// A box other than the first, in a saved session: matched to the box with the same key when the session is loaded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedBox {
+    pub key: String,
+    pub name: String,
+    #[serde(rename = "A")]
+    pub a: SavedChannel,
+    #[serde(rename = "B")]
+    pub b: SavedChannel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +65,9 @@ pub struct SavedSession {
     pub a: SavedChannel,
     #[serde(rename = "B")]
     pub b: SavedChannel,
+    /// The other boxes. `A` and `B` above are the first box's, as older versions wrote them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<SavedBox>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

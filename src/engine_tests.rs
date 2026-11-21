@@ -839,17 +839,17 @@ fn loading_never_starts_output_and_saving_tracks_edits() {
 }
 
 #[test]
-fn sessions_save_both_playlists_and_the_length_and_never_a_level() {
+fn sessions_save_the_playlists_the_length_and_the_base_levels() {
     let mut s = Sim::new();
-    s.attach(10, 10);
+    s.attach(10, 12);
     s.add("A", "TIDE", 60, 3);
     s.add("B", "CLIMB", 30, -1);
     s.ui("mode", json!({ "ch": "B", "mode": "once" }));
     s.ui("sessionLength", json!({ "length": 900 }));
     s.ui("saveSession", json!({ "name": "Tonight" }));
-    let file = std::fs::read_to_string(s.dir.file("sessions/tonight.json")).unwrap();
-    assert!(file.contains("\"length\": 900"));
-    assert!(!file.contains("base"), "a saved session never holds a base level");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.file("sessions/tonight.json")).unwrap()).unwrap();
+    assert_eq!(file["length"], 900);
+    assert_eq!((file["A"]["base"].as_u64(), file["B"]["base"].as_u64()), (Some(10), Some(12)), "the base level of each channel is kept");
     assert_eq!(s.state()["session"]["dirty"], false);
 
     s.add("A", "PULSE", 10, 0);
@@ -863,6 +863,82 @@ fn sessions_save_both_playlists_and_the_length_and_never_a_level() {
     assert_eq!((st["session"]["status"].as_str(), st["session"]["dirty"].as_bool()), (Some("stopped"), Some(false)));
     assert_eq!(st["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
     assert_eq!((st["playlists"]["B"]["mode"].as_str(), st["playlists"]["B"]["items"][0]["level"].as_i64()), (Some("once"), Some(-1)));
+}
+
+#[test]
+fn loading_a_session_sets_the_base_levels_and_the_box_follows_but_nothing_plays() {
+    let mut s = Sim::new();
+    s.attach(10, 12);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("saveSession", json!({ "name": "Warm" }));
+    s.ui("intensity", json!({ "ch": "A", "target": 40 }));
+    s.ui("intensity", json!({ "ch": "B", "target": 0 }));
+    s.run(3000);
+    assert_eq!(s.levels, [40, 0]);
+    s.ui("loadSession", json!({ "name": "Warm" }));
+    let st = s.state();
+    assert_eq!((st["channels"]["A"]["base"].as_u64(), st["channels"]["B"]["base"].as_u64()), (Some(10), Some(12)));
+    s.run(3000);
+    assert_eq!(s.levels, [10, 12], "the box is steered to the loaded levels");
+    assert_eq!(s.state()["playlists"]["A"]["status"], "stopped", "loading never starts output");
+    assert!(s.frames(0).is_empty());
+}
+
+#[test]
+fn a_loaded_level_is_held_to_the_channels_cap() {
+    let mut s = Sim::new();
+    s.attach(90, 10);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("saveSession", json!({ "name": "Strong" }));
+    s.caps = [Some(50), None];
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "slotState": { "channelA": s.channel_state(0) } }] }));
+    s.ui("loadSession", json!({ "name": "Strong" }));
+    assert_eq!(s.state()["channels"]["A"]["base"], 50, "the app now limits channel A to 50");
+    s.run(3000);
+    assert!(s.levels[0] <= 50);
+}
+
+#[test]
+fn a_session_saved_without_levels_leaves_the_levels_alone() {
+    let mut s = Sim::new();
+    s.attach(10, 12);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("saveSession", json!({ "name": "Old" }));
+    // as a version that did not keep levels wrote it
+    let path = s.dir.file("sessions/old.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["A"].as_object_mut().unwrap().remove("base");
+    file["B"].as_object_mut().unwrap().remove("base");
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (library, _) = Library::load(&s.dir, &s.e.saved.library);
+    s.e.library = library;
+    s.ui("intensity", json!({ "ch": "A", "target": 33 }));
+    s.ui("loadSession", json!({ "name": "Old" }));
+    assert_eq!(s.state()["channels"]["A"]["base"], 33, "no level in the file, so the level stays");
+    assert_eq!(s.state()["session"]["dirty"], false, "and a level it does not have cannot make it edited");
+    assert_eq!(s.state()["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn changing_a_level_after_saving_marks_the_session_edited() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    s.add("A", "TIDE", 60, 0);
+    s.ui("saveSession", json!({ "name": "Tonight" }));
+    assert_eq!(s.state()["session"]["dirty"], false);
+    s.ui("bump", json!({ "ch": "B", "delta": 5 }));
+    assert_eq!(s.state()["session"]["dirty"], true);
+    s.ui("bump", json!({ "ch": "B", "delta": -5 }));
+    assert_eq!(s.state()["session"]["dirty"], false, "back to what was saved");
+}
+
+#[test]
+fn a_session_saved_while_the_box_is_not_connected_holds_no_level_for_it() {
+    let mut s = Sim::new();
+    s.add("A", "TIDE", 60, 0);
+    s.ui("saveSession", json!({ "name": "Offline" }));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.file("sessions/offline.json")).unwrap()).unwrap();
+    assert!(file["A"].get("base").is_none(), "an unconnected box has no level to keep");
 }
 
 #[test]

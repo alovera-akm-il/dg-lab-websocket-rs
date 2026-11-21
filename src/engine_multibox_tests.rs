@@ -427,3 +427,90 @@ fn boxes_and_their_playlists_survive_a_restart_and_find_their_ids_again() {
     assert_eq!(s["boxes"][1]["device"]["slotId"], "slot-b");
     assert_eq!((s["boxes"][0]["connected"].as_bool(), s["boxes"][1]["connected"].as_bool()), (Some(true), Some(true)));
 }
+
+#[test]
+fn detect_lists_every_connected_device_including_ones_we_cannot_drive() {
+    let mut m = Multi::new(vec![
+        Dev { app: "app1", slot: "slot-a", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] },
+        Dev { app: "app1", slot: "slot-b", kind: "COYOTE_020", levels: [0, 0], present: true, caps: [None, None] },
+        Dev { app: "app1", slot: "slot-o", kind: "OVC_1", levels: [0, 0], present: true, caps: [None, None] },
+        Dev { app: "app1", slot: "slot-x", kind: "COYOTE_030", levels: [0, 0], present: false, caps: [None, None] },
+    ]);
+    m.connect();
+    let d = m.state()["devices"].clone();
+    let d = d.as_array().unwrap();
+    assert_eq!(d.len(), 3, "a device that is not connected over Bluetooth is not listed");
+    let by = |slot: &str| d.iter().find(|x| x["slotId"] == slot).unwrap().clone();
+    assert_eq!((by("slot-a")["box"].as_str(), by("slot-a")["label"].as_str()), (Some("box-1"), Some("Coyote 3.0")));
+    assert_eq!((by("slot-b")["box"].as_str(), by("slot-b")["label"].as_str()), (Some("box-2"), Some("Coyote 2.0")));
+    assert_eq!((by("slot-o")["box"].is_null(), by("slot-o")["type"].as_str()), (true, Some("OVC_1")), "an Opossum is seen but not driven");
+    assert_eq!(by("slot-a")["app"], "app1");
+    m.set_present("slot-b", false);
+    assert_eq!(m.state()["devices"].as_array().unwrap().len(), 2, "it drops out of the list when it disconnects");
+}
+
+#[test]
+fn a_session_holds_every_box_and_loading_it_sets_each_one() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "BUBBLE", 45);
+    m.add("box-2", "B", "CLIMB", 30);
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 30 }));
+    m.ui("intensity", json!({ "box": "box-2", "ch": "B", "target": 40 }));
+    m.ui("sessionLength", json!({ "length": 1200 }));
+    m.ui("saveSession", json!({ "name": "Both" }));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(m.e.dir.file("sessions/both.json")).unwrap()).unwrap();
+    assert_eq!(file["A"]["base"], 30, "the first box's channels are the top-level A and B");
+    assert_eq!(file["boxes"][0]["key"], "box-2");
+    assert_eq!((file["boxes"][0]["B"]["base"].as_u64(), file["boxes"][0]["A"]["items"][0]["wf"].as_str()), (Some(40), Some("BUBBLE")));
+
+    // change everything, then load it back
+    m.ui("clear", json!({ "box": "all" }));
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 5 }));
+    m.ui("intensity", json!({ "box": "box-2", "ch": "B", "target": 0 }));
+    m.ui("sessionLength", json!({ "length": 60 }));
+    m.ui("loadSession", json!({ "name": "Both" }));
+    let s = m.state();
+    assert_eq!(s["session"]["length"], 1200);
+    assert_eq!((s["boxes"][0]["channels"]["A"]["base"].as_u64(), s["boxes"][1]["channels"]["B"]["base"].as_u64()), (Some(30), Some(40)));
+    assert_eq!(s["boxes"][0]["playlists"]["A"]["items"][0]["wf"], "TIDE");
+    assert_eq!((s["boxes"][1]["playlists"]["A"]["items"][0]["wf"].as_str(), s["boxes"][1]["playlists"]["B"]["items"][0]["wf"].as_str()), (Some("BUBBLE"), Some("CLIMB")));
+    assert_eq!(s["session"]["dirty"], false);
+    m.run(3000);
+    assert_eq!((m.devs[0].levels[0], m.devs[1].levels[1]), (30, 40), "each box is steered to its own loaded level");
+    assert!(m.frames("slot-a", 0).is_empty() && m.frames("slot-b", 0).is_empty(), "loading plays nothing");
+}
+
+#[test]
+fn a_box_in_a_session_that_the_program_does_not_know_is_skipped() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "BUBBLE", 45);
+    m.ui("saveSession", json!({ "name": "Many" }));
+    let path = m.e.dir.file("sessions/many.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut extra = file["boxes"][0].clone();
+    extra["key"] = "box-7".into();
+    file["boxes"].as_array_mut().unwrap().push(extra);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (library, _) = Library::load(&m.e.dir, &m.e.saved.library);
+    m.e.library = library;
+    m.ui("clear", json!({ "box": "all" }));
+    m.ui("loadSession", json!({ "name": "Many" }));
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2, "no box was made for the unknown one");
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"][0]["wf"], "BUBBLE");
+}
+
+#[test]
+fn a_box_that_is_not_connected_keeps_its_level_when_a_session_loads() {
+    let mut m = Multi::pair();
+    m.add("box-2", "A", "TIDE", 60);
+    m.ui("intensity", json!({ "box": "box-2", "ch": "A", "target": 50 }));
+    m.ui("saveSession", json!({ "name": "Two" }));
+    m.ui("intensity", json!({ "box": "box-2", "ch": "A", "target": 20 }));
+    m.set_present("slot-b", false);
+    m.ui("loadSession", json!({ "name": "Two" }));
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "its playlist still loads");
+    assert_eq!(m.state()["boxes"][1]["channels"]["A"]["base"], 20, "but the saved 50 is not put on a box that is not there");
+}
+

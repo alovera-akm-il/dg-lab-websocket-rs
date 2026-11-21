@@ -25,7 +25,7 @@ use crate::{
     config::{Config, ConfigDir, OverrideMode, OvForm},
     model::*,
     protocol,
-    store::{Library, SavedChannel, SavedOverride, SavedPlaylist, SavedSession, Workspace, save_workspace},
+    store::{Library, SavedBox, SavedChannel, SavedOverride, SavedPlaylist, SavedSession, Workspace, save_workspace},
     wave,
 };
 
@@ -1921,16 +1921,50 @@ impl Engine {
         self.lists[l].name = Some(s.name); // loading never starts output
     }
 
+    /// A box's two channels as a session holds them: the playlist, and the base level if the box is connected.
+    fn session_channel(&self, l: Lane) -> SavedChannel {
+        SavedChannel { mode: self.lists[l].mode, items: self.entries(l), base: self.ready(l.b).then_some(self.chans[l].base) }
+    }
+
+    /// The whole of what a session holds, from what is set now.
+    fn session_snapshot(&self, name: &str) -> SavedSession {
+        let ch = |b: usize, ch: Ch| self.session_channel(Lane { b, ch });
+        SavedSession {
+            version: 1,
+            name: name.into(),
+            length: self.session.length_s,
+            a: ch(0, Ch::A),
+            b: ch(0, Ch::B),
+            boxes: (1..self.boxes.len()).map(|b| SavedBox { key: self.boxes[b].key.clone(), name: self.boxes[b].name.clone(), a: ch(b, Ch::A), b: ch(b, Ch::B) }).collect(),
+        }
+    }
+
     fn save_session(&mut self, name: &str) {
         let name: String = name.trim().chars().take(40).collect();
         if name.is_empty() || self.lists.iter().all(|p| p.items.is_empty()) {
             return;
         }
-        let ch = |c: Ch| SavedChannel { mode: self.lists[Lane { b: 0, ch: c }].mode, items: self.entries(Lane { b: 0, ch: c }) };
-        let item = SavedSession { version: 1, name: name.clone(), length: self.session.length_s, a: ch(Ch::A), b: ch(Ch::B) };
+        let item = self.session_snapshot(&name);
         log_err(self.library.sessions.upsert(item), "saving the session");
         self.session.name = Some(name);
         self.persist_config();
+    }
+
+    /// Sets one box's playlists, and its base levels if it is connected and the session has them. A level is held to the
+    /// channel's cap. Nothing is started: loading a session never plays anything.
+    fn apply_saved_box(&mut self, b: usize, a: &SavedChannel, bch: &SavedChannel) {
+        for (ch, data) in [(Ch::A, a), (Ch::B, bch)] {
+            let l = Lane { b, ch };
+            self.fill(l, data.mode, &data.items);
+            self.lists[l].name = None;
+            if let Some(base) = data.base
+                && self.ready(b)
+            {
+                let cap = self.cap(l);
+                self.chans[l].base = base.min(cap);
+                info!("{}: base level {} from the session", self.lane_name(l), self.chans[l].base);
+            }
+        }
     }
 
     fn load_session(&mut self, name: &str) {
@@ -1939,10 +1973,12 @@ impl Engine {
             self.cancel_override(l, false);
         }
         self.session_stop();
-        for (ch, data) in [(Ch::A, &s.a), (Ch::B, &s.b)] {
-            let l = Lane { b: 0, ch };
-            self.fill(l, data.mode, &data.items);
-            self.lists[l].name = None;
+        self.apply_saved_box(0, &s.a, &s.b);
+        for sb in &s.boxes {
+            match self.boxes.iter().position(|x| x.key == sb.key) {
+                Some(b) => self.apply_saved_box(b, &sb.a, &sb.b),
+                None => warn!("the session has {} ({}), which this program does not know; skipping it", sb.name, sb.key),
+            }
         }
         self.session.length_s = s.length.min(MAX_SESSION_SECS);
         self.session.name = Some(s.name);
@@ -2001,15 +2037,26 @@ impl Engine {
                 }
             }
         }
-        let snap = |c: Ch, s: &Engine| SavedChannel { mode: s.lists[Lane { b: 0, ch: c }].mode, items: s.entries(Lane { b: 0, ch: c }) };
-        let (a, b) = (snap(Ch::A, self), snap(Ch::B, self));
         match self.session.name.clone().and_then(|n| self.library.sessions.find(&n).cloned()) {
-            Some(s) => self.session.dirty = s.length != self.session.length_s || s.a != a || s.b != b,
+            Some(saved) => self.session.dirty = self.session_differs(&saved),
             None => {
                 self.session.name = None;
                 self.session.dirty = false;
             }
         }
+    }
+
+    /// The session as it is set now differs from the saved one: in length, or in any channel's playlist, or in a base level the
+    /// saved session has (one it does not have cannot differ).
+    fn session_differs(&self, saved: &SavedSession) -> bool {
+        let channel_differs = |b: usize, ch: Ch, s: &SavedChannel| {
+            let now = self.session_channel(Lane { b, ch });
+            now.mode != s.mode || now.items != s.items || (s.base.is_some() && now.base.is_some() && now.base != s.base)
+        };
+        saved.length != self.session.length_s
+            || channel_differs(0, Ch::A, &saved.a)
+            || channel_differs(0, Ch::B, &saved.b)
+            || saved.boxes.iter().any(|sb| self.boxes.iter().position(|x| x.key == sb.key).is_some_and(|b| channel_differs(b, Ch::A, &sb.a) || channel_differs(b, Ch::B, &sb.b)))
     }
 
     // ---------- after every message ----------
@@ -2065,11 +2112,13 @@ impl Engine {
         let entries = |v: &[crate::model::SavedEntry]| json!(v);
         json!({
             "playlists": self.library.playlists.iter().map(|p| json!({ "name": p.name, "mode": p.mode, "items": entries(&p.items) })).collect::<Vec<_>>(),
-            "sessions": self.library.sessions.iter().map(|s| json!({
-                "name": s.name, "length": s.length,
-                "A": { "mode": s.a.mode, "items": entries(&s.a.items) },
-                "B": { "mode": s.b.mode, "items": entries(&s.b.items) },
-            })).collect::<Vec<_>>(),
+            "sessions": self.library.sessions.iter().map(|s| {
+                let ch = |c: &SavedChannel| json!({ "mode": c.mode, "items": entries(&c.items), "base": c.base });
+                json!({
+                    "name": s.name, "length": s.length, "A": ch(&s.a), "B": ch(&s.b),
+                    "boxes": s.boxes.iter().map(|b| json!({ "key": b.key, "name": b.name, "A": ch(&b.a), "B": ch(&b.b) })).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
             "overrides": self.library.overrides.iter().map(|o| json!({
                 "name": o.name, "ch": o.ch, "delta": o.delta, "dur": o.dur, "wf": o.wf, "every": o.every, "times": o.times,
             })).collect::<Vec<_>>(),
@@ -2095,6 +2144,7 @@ impl Engine {
                 "prefs": self.cfg.prefs,
                 "channels": self.both(0, |l| self.chan_json(l)),
                 "boxes": (0..self.boxes.len()).map(|b| self.box_json(b)).collect::<Vec<_>>(),
+                "devices": self.devices_json(),
                 "saved": self.saved_json(),
                 "session": self.session_json(),
                 "playlists": self.both(0, |l| self.playlist_json(l)),
@@ -2146,6 +2196,26 @@ impl Engine {
     }
 
     /// Everything the page shows about one box.
+    /// Every device the apps report as connected over Bluetooth, driven by this program or not: what `dgctl.py --detect`
+    /// shows. `box` is the key of the box it is, or null for a device this program cannot drive (an Opossum, say).
+    fn devices_json(&self) -> Value {
+        let mut out = Vec::new();
+        for c in &self.clients {
+            for d in &c.devices {
+                if d.slot_state.get("hasDevice").and_then(Value::as_bool) != Some(true) {
+                    continue;
+                }
+                let key = self.boxes.iter().find(|b| b.active.as_ref().is_some_and(|a| a.client == c.id && a.slot == d.slot_id)).map(|b| b.key.clone());
+                out.push(json!({
+                    "app": c.id, "slotId": d.slot_id, "name": d.name, "type": d.kind,
+                    "label": Kind::from_type(&d.kind).map(Kind::label), "box": key,
+                    "battery": d.props.get("power").filter(|p| p.as_u64() != Some(0)).cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+        Value::Array(out)
+    }
+
     fn box_json(&self, b: usize) -> Value {
         let bx = &self.boxes[b];
         json!({

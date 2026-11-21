@@ -9,6 +9,7 @@ It needs nothing but Python 3.8 or newer (the WebSocket client is built in).
     dgctl.py add A TIDE 60 --level +6
     dgctl.py play
     dgctl.py stop
+    dgctl.py --detect                   (the devices the apps report as connected)
     dgctl.py boxes                      (with more than one box; `--box box-2` says which one a command is for)
 
 `dgctl.py manual` prints the full manual (scripts/README.md). `dgctl.py <command> --help` explains one command.
@@ -564,9 +565,13 @@ class Result:
     def __init__(self):
         self.ok = True
 
-    def done(self, con, cmd, arg, expect, success, failure=None):
-        """Sends a command and waits for the state to satisfy `expect`."""
+    def done(self, con, cmd, arg, expect, success, failure=None, settle=0.0):
+        """Sends a command and waits for the state to satisfy `expect`. `settle` first takes in what the server sends in
+        that many seconds, for a command whose effect may already look true in the state before it (loading a session
+        with the name of the one already loaded)."""
         con.send(cmd, arg)
+        if settle:
+            con.settle(settle)
         if con.wait_for(expect):
             print(success)
         else:
@@ -635,6 +640,42 @@ def cmd_stop(con, args):
     ok = r.done(con, "stopAll", {}, lambda s: s["session"]["status"] == "stopped" and all(_box_stopped(b) for b in (s.get("boxes") or [s])),
                 "Stopped. Every channel is at 0, the session and playlists are stopped, and overrides are cancelled.")
     return EXIT_OK if ok else EXIT_FAILED
+
+
+def detected_devices(con):
+    """Every device the apps report as connected over Bluetooth. A server that does not list them gets them from its boxes."""
+    s = con.state
+    if s.get("devices") is not None:
+        return s["devices"]
+    boxes = s.get("boxes") or []
+    if boxes:
+        return [{"app": b.get("app"), "slotId": (b.get("ids") or [""])[-1], "name": b["name"], "type": b["type"], "label": b["label"], "box": b["key"],
+                 "battery": (b.get("device") or {}).get("battery")} for b in boxes if b["connected"]]
+    if s["link"] == "ready":     # a server that knows of one box
+        d = s["device"]
+        return [{"app": (s.get("app") or {}).get("clientId"), "slotId": d.get("slotId", ""), "name": d["name"], "type": "COYOTE_030", "label": d["name"], "box": "box-1", "battery": d.get("battery")}]
+    return []
+
+
+def cmd_detect(con, args):
+    devs = detected_devices(con)
+    if args.json:
+        print(json.dumps(devs, indent=2))
+        return EXIT_OK if devs else EXIT_FAILED
+    if not devs:
+        link = con.state.get("serverLink") or con.state["link"]
+        why = {"waiting": "no app is connected", "attached": "the app is connected, but no device is connected to it over Bluetooth"}.get(link, "none is reported")
+        print("No devices connected (%s)." % why)
+        return EXIT_FAILED
+    names = {b["key"]: b["name"] for b in con.state.get("boxes") or []}
+    apps = len({d.get("app") for d in devs})
+    print("%d device%s connected through %d app%s:" % (len(devs), "" if len(devs) == 1 else "s", apps, "" if apps == 1 else "s"))
+    for d in devs:
+        kind = d.get("label") or ("%s, not driven by this program" % d["type"])
+        bat = "battery %s%%" % d["battery"] if d.get("battery") is not None else "battery not reported"
+        who = "%s %s" % (d["box"], names.get(d["box"], "")) if d.get("box") else "-"
+        print("  %-18s %-34s ID %-10s app %-10s %s" % (who.strip(), (kind if d["name"] == kind else "%s (%s)" % (d["name"], kind)), d["slotId"], d.get("app") or "?", bat))
+    return EXIT_OK
 
 
 def cmd_boxes(con, args):
@@ -830,6 +871,35 @@ def cmd_waveforms(con, args):
 
 # ---- saved playlists, sessions and presets ----
 
+def describe_session(x):
+    """What a saved session holds: each channel's items and base level, box by box."""
+    def chans(b):
+        return ", ".join("%s %d item%s%s" % (c, len(b[c]["items"]), "" if len(b[c]["items"]) == 1 else "s", (" at level %d" % b[c]["base"]) if b[c].get("base") is not None else "") for c in "AB")
+    return "; ".join([chans(x)] + ["%s: %s" % (b["name"], chans(b)) for b in x.get("boxes") or []])
+
+
+def session_levels(con, saved):
+    """(what, from, to) for every channel a saved session sets a level on, for the boxes that are connected now."""
+    boxes = con.state.get("boxes")
+    out = []
+    if not boxes:                                   # a server that knows of one box
+        if con.ready:
+            for ch in "AB":
+                if saved[ch].get("base") is not None:
+                    out.append(("channel %s" % ch, con.base(ch), min(saved[ch]["base"], con.cap(ch))))
+        return out
+    entries = [(boxes[0]["key"], saved)] + [(x["key"], x) for x in saved.get("boxes") or []]
+    for key, sb in entries:
+        b = next((x for x in boxes if x["key"] == key), None)
+        if b is None or not b["connected"]:
+            continue
+        for ch in "AB":
+            if sb[ch].get("base") is not None:
+                what = ("%s channel %s" % (b["name"], ch)) if len(boxes) > 1 else "channel %s" % ch
+                out.append((what, b["channels"][ch]["base"], min(sb[ch]["base"], b["channels"][ch]["cap"])))
+    return out
+
+
 def cmd_saved(con, args):
     sv = con.state["saved"]
     print("Playlists:")
@@ -839,7 +909,7 @@ def cmd_saved(con, args):
         print("  (none)")
     print("Sessions:")
     for x in sv["sessions"] or []:
-        print("  %-24s %s, A has %d items, B has %d" % (x["name"], fmt_len(x["length"]), len(x["A"]["items"]), len(x["B"]["items"])))
+        print("  %-24s %s, %s" % (x["name"], fmt_len(x["length"]), describe_session(x)))
     if not sv["sessions"]:
         print("  (none)")
     print("Override presets:")
@@ -908,16 +978,20 @@ def cmd_session(con, args):
         if not args.value:
             raise Usage("give a name, for example `session %s \"Evening routine\"`" % a)
         if a == "save":
-            if all(not con.playlist(c)["items"] for c in "AB"):
-                raise Refused("both playlists are empty, so there is nothing to save")
-            r.done(con, "saveSession", {"name": args.value}, lambda s: s["session"]["name"] is not None and s["session"]["name"].lower() == args.value.lower() and not s["session"]["dirty"], "Saved the session as \"%s\"." % args.value)
+            if all(not b["playlists"][c]["items"] for b in (con.state.get("boxes") or [con.state]) for c in "AB"):
+                raise Refused("every playlist is empty, so there is nothing to save")
+            r.done(con, "saveSession", {"name": args.value}, lambda s: s["session"]["name"] is not None and s["session"]["name"].lower() == args.value.lower() and not s["session"]["dirty"],
+                   "Saved the session as \"%s\": the base level, playlist and play order of every channel, and the length." % args.value)
         else:
             names = [x["name"] for x in con.state["saved"]["sessions"]]
             name = canon(names, args.value)
             if name is None:
                 raise Refused("no saved session called \"%s\". Saved: %s" % (args.value, ", ".join(names) or "(none)"))
+            saved = next(x for x in con.state["saved"]["sessions"] if x["name"] == name)
+            for what, before, after in session_levels(con, saved):
+                guard_raise(args, "Loading \"%s\" would set %s to %d, and it" % (name, what, after), after - before)
             r.done(con, "loadSession", {"name": name}, lambda s: s["session"]["name"] == name and s["session"]["status"] == "stopped",
-                   "Loaded the session \"%s\". It is stopped: use `session start` to run it." % name)
+                   "Loaded the session \"%s\": the base levels, playlists and length are set. It is stopped: use `session start` to run it." % name, settle=0.35)
     return EXIT_OK if r.ok else EXIT_FAILED
 
 
@@ -1140,6 +1214,7 @@ def build_parser():
     p.add_argument("--url", default=os.environ.get("DGLAB_URL", DEFAULT_URL), help="the server (default %s, or $DGLAB_URL)" % DEFAULT_URL)
     p.add_argument("--timeout", type=float, default=3.0, help="seconds to wait for the server to show a change (default 3)")
     p.add_argument("--yes", "-y", action="store_true", help="allow a single command to raise a level by more than %d" % BIG_RAISE)
+    p.add_argument("--detect", action="store_true", help="list the connected devices and exit (the same as the `detect` command)")
     p.add_argument("--box", default=None, help="the box a command is for, by key (see `boxes`); default the first; `all` for every box where that makes sense")
     # The same options after the command name, so `level A 80 --yes` works as well as `--yes level A 80`.
     common = argparse.ArgumentParser(add_help=False)
@@ -1162,6 +1237,8 @@ def build_parser():
     sp.add_argument("--full", action="store_true", help="also list every playlist item")
     add("watch", cmd_watch, "show live progress until Ctrl-C")
     add("stop", cmd_stop, "EMERGENCY STOP: every channel to 0, everything stopped, overrides cancelled (with --box, that box only)")
+    sp = add("detect", cmd_detect, "list the devices the apps report as connected, driven by this program or not (`--detect` does the same)")
+    sp.add_argument("--json", action="store_true", help="print them as JSON")
     sp = add("boxes", cmd_boxes, "list the boxes: key, name, type, whether connected, the ID the app gave it, levels")
     sp.add_argument("--json", action="store_true", help="print them as JSON")
     sp = add("rename", cmd_rename, "give a box a name, for example `rename box-2 Left leg`")
@@ -1267,6 +1344,11 @@ def main(argv=None):
         args = parser.parse_args(argv)
     except SystemExit as e:
         return EXIT_OK if e.code in (0, None) else EXIT_USAGE
+    if args.detect:
+        if args.command:
+            print("dgctl.py: --detect takes no command; to list devices as JSON use `detect --json`", file=sys.stderr)
+            return EXIT_USAGE
+        args.command, args.fn, args.json = "detect", cmd_detect, False
     if not args.command:
         parser.print_help()
         return EXIT_USAGE

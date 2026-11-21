@@ -57,6 +57,11 @@ def make_multi_state():
               "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 120, "limit": None} for c in "AB"},
               "playlists": {"A": playlist(), "B": playlist()}, "overrides": {"A": None, "B": None}}
     s["boxes"] = [first, second]
+    s["devices"] = [
+        {"app": "x", "slotId": "IDzSTKAL", "name": "COYOTE", "type": "COYOTE_030", "label": "Coyote 3.0", "box": "box-1", "battery": 82},
+        {"app": "x", "slotId": "VPHsTkik", "name": "COYOTE", "type": "COYOTE_020", "label": "Coyote 2.0", "box": "box-2", "battery": None},
+        {"app": "y", "slotId": "OPo1", "name": "Opossum", "type": "OVC_1", "label": None, "box": None, "battery": 50},
+    ]
     return s
 
 
@@ -178,6 +183,22 @@ class FakeConsole:
                 s["channels"][c]["base"] = 0
                 s["playlists"][c]["status"] = "stopped"
                 s["overrides"][c] = None
+        elif cmd == "saveSession":
+            boxes = self.state.get("boxes") or [self.state]
+            ch = lambda b, c: {"mode": b["playlists"][c]["mode"], "items": list(b["playlists"][c]["items"]), "base": b["channels"][c]["base"]}
+            entry = {"name": arg["name"], "length": self.state["session"]["length"], "A": ch(boxes[0], "A"), "B": ch(boxes[0], "B"),
+                     "boxes": [{"key": b["key"], "name": b["name"], "A": ch(b, "A"), "B": ch(b, "B")} for b in boxes[1:]]}
+            self.state["saved"]["sessions"] = [x for x in self.state["saved"]["sessions"] if x["name"] != arg["name"]] + [entry]
+            self.state["session"]["name"], self.state["session"]["dirty"] = arg["name"], False
+        elif cmd == "loadSession":
+            sv = next(x for x in self.state["saved"]["sessions"] if x["name"] == arg["name"])
+            boxes = self.state.get("boxes") or [self.state]
+            for b, sb in [(boxes[0], sv)] + [(next(x for x in boxes if x["key"] == y["key"]), y) for y in sv.get("boxes") or []]:
+                for c in "AB":
+                    b["playlists"][c]["items"] = list(sb[c]["items"])
+                    if sb[c].get("base") is not None and b.get("connected", True):
+                        b["channels"][c]["base"] = min(sb[c]["base"], b["channels"][c]["cap"])
+            self.state["session"].update(name=arg["name"], status="stopped", length=sv["length"], dirty=False)
         elif cmd == "renameBox":
             s["name"] = arg["name"]
         elif cmd == "bump":
@@ -571,6 +592,115 @@ class SeveralBoxes(unittest.TestCase):
         self.assertEqual(run(["boxes"], c)[0], 0)
         self.assertIn("does not report boxes", run(["boxes"], c)[1])
         self.assertEqual(run(["--box", "box-1", "status"], c)[0], dgctl.EXIT_USAGE)
+
+
+class Detect(unittest.TestCase):
+    def test_detect_lists_every_connected_device_and_says_what_it_is(self):
+        c = FakeConsole(multi=True)
+        self.addCleanup(c.close)
+        code, out, _ = run(["--detect"], c)
+        self.assertEqual(code, 0)
+        self.assertIn("3 devices connected through 2 apps", out)
+        self.assertIn("box-1 Box 1", out)
+        self.assertIn("Coyote 3.0", out)
+        self.assertIn("ID VPHsTkik", out)
+        self.assertIn("battery 82%", out)
+        self.assertIn("battery not reported", out)
+        self.assertIn("OVC_1, not driven by this program", out)
+        self.assertEqual(c.received, [], "detecting sends nothing")
+
+    def test_the_command_and_json_forms(self):
+        c = FakeConsole(multi=True)
+        self.addCleanup(c.close)
+        self.assertEqual(run(["detect"], c)[0], 0)
+        code, out, _ = run(["detect", "--json"], c)
+        self.assertEqual(code, 0)
+        self.assertEqual([d["slotId"] for d in json.loads(out)], ["IDzSTKAL", "VPHsTkik", "OPo1"])
+
+    def test_nothing_connected_says_why_and_exits_1(self):
+        c = FakeConsole(link="waiting", multi=False)
+        self.addCleanup(c.close)
+        code, out, _ = run(["--detect"], c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("no app is connected", out)
+        c.state["link"] = "attached"
+        code, out, _ = run(["--detect"], c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("no device is connected to it over Bluetooth", out)
+        self.assertEqual(run(["detect", "--json"], c)[1].strip(), "[]")
+
+    def test_a_server_that_does_not_list_devices_still_answers(self):
+        c = FakeConsole()                 # one box, no `devices` or `boxes`
+        self.addCleanup(c.close)
+        code, out, _ = run(["--detect"], c)
+        self.assertEqual(code, 0)
+        self.assertIn("1 device connected through 1 app", out)
+
+    def test_detect_with_a_command_is_refused(self):
+        c = FakeConsole()
+        self.addCleanup(c.close)
+        code, _, err = run(["--detect", "status"], c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("takes no command", err)
+
+
+class Sessions(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole(multi=True)
+        self.addCleanup(self.c.close)
+
+    def test_a_session_keeps_every_boxs_levels_playlists_and_the_length(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["--box", "box-2", "add", "B", "air", "30"], self.c)
+        run(["--box", "box-1", "level", "A", "20"], self.c)
+        run(["--box", "box-2", "level", "B", "15"], self.c)
+        code, out, _ = run(["session", "save", "Evening"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("base level, playlist and play order of every channel", out)
+        saved = self.c.state["saved"]["sessions"][0]
+        self.assertEqual((saved["A"]["base"], saved["boxes"][0]["B"]["base"]), (20, 15))
+        code, out, _ = run(["saved"], self.c)
+        self.assertIn("A 1 item at level 20", out)
+        self.assertIn("Box 2: A 0 items at level 0, B 1 item at level 15", out)
+
+    def test_loading_sets_the_levels_and_playlists_of_every_box(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["--box", "box-2", "add", "B", "air", "30"], self.c)
+        run(["--box", "box-2", "level", "B", "15"], self.c)
+        run(["session", "save", "Evening"], self.c)
+        run(["--box", "box-2", "level", "B", "0"], self.c)
+        run(["--box", "box-2", "clear", "B"], self.c)
+        code, out, _ = run(["session", "load", "evening"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.state["boxes"][1]["channels"]["B"]["base"], 15)
+        self.assertEqual(len(self.c.state["boxes"][1]["playlists"]["B"]["items"]), 1)
+        self.assertIn("base levels, playlists and length are set", out)
+
+    def test_a_load_that_raises_a_level_by_a_lot_needs_yes_and_sends_nothing(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["level", "A", "60", "--yes"], self.c)
+        run(["session", "save", "Strong"], self.c)
+        run(["level", "A", "0"], self.c)
+        self.c.received.clear()
+        code, _, err = run(["session", "load", "Strong"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("--yes", err)
+        self.assertIn("Box 1 channel A to 60", err)
+        self.assertEqual(self.c.received, [])
+        self.assertEqual(run(["session", "load", "Strong", "--yes"], self.c)[0], 0)
+        self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 60)
+
+    def test_a_load_that_lowers_or_raises_a_little_needs_no_yes(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["level", "A", "20"], self.c)
+        run(["session", "save", "Small"], self.c)
+        run(["level", "A", "0"], self.c)
+        self.assertEqual(run(["session", "load", "Small"], self.c)[0], 0)
+
+    def test_nothing_to_save_when_every_playlist_is_empty(self):
+        code, _, err = run(["session", "save", "Empty"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("every playlist is empty", err)
 
 
 if __name__ == "__main__":
