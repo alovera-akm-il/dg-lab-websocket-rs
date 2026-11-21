@@ -9,6 +9,7 @@ pub mod engine;
 pub mod logging;
 pub mod model;
 pub mod net;
+pub mod pawprint;
 pub mod protocol;
 pub mod pulse2;
 pub mod qr;

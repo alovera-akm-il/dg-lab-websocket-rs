@@ -1,4 +1,5 @@
 use std::{
+    sync::Arc,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     time::{Duration, Instant},
@@ -10,6 +11,11 @@ use dg_lab_websocket_rs::{
     config::{ConfigDir, OverrideMode},
     controller,
     engine::{self, Engine, EngineMsg, Pairing},
+    pawprint::{
+        backend::Backend,
+        manager::{self, PawCmd, Timing},
+        sim,
+    },
     logging::RotatingLog,
     net,
     relay::{Relay, RelayConfig},
@@ -54,6 +60,12 @@ struct Cli {
     /// Where the log files go (default ~/.logs/dg-lab-websocket). They rotate and never take more than 500 MB in all.
     #[arg(long, env = "DGLAB_LOG_DIR")]
     log_dir: Option<PathBuf>,
+    /// Do not look for or connect to Pawprints over Bluetooth.
+    #[arg(long)]
+    no_bluetooth: bool,
+    /// Use two simulated Pawprints instead of Bluetooth, for trying the page without the hardware.
+    #[arg(long)]
+    sim_pawprint: bool,
 }
 
 fn default_log_dir() -> Option<PathBuf> {
@@ -191,7 +203,26 @@ async fn main() -> Result<()> {
     let engine_task = engine::spawn(engine_state, engine_rx);
     tokio::spawn(controller::run(controller_url, handle.tx.clone(), out_rx));
 
-    let app = web::router(AppState { relay, engine: handle.clone() });
+    // the Pawprints: over Bluetooth, or simulated, or not at all
+    let paw_backend: Option<Arc<dyn Backend>> = if cli.no_bluetooth {
+        None
+    } else if cli.sim_pawprint {
+        info!("Pawprints: simulated (two of them, switched on)");
+        Some(Arc::new(sim::SimBackend::new(sim::demo_world())))
+    } else {
+        #[cfg(feature = "bluetooth")]
+        {
+            Some(Arc::new(dg_lab_websocket_rs::pawprint::ble::BleBackend::new()))
+        }
+        #[cfg(not(feature = "bluetooth"))]
+        {
+            info!("Pawprints: this build has no Bluetooth support (use --sim-pawprint to try the page)");
+            None
+        }
+    };
+    let paw = paw_backend.map(|b| manager::spawn(dir.clone(), b, Timing::default()));
+
+    let app = web::router(AppState { relay, engine: handle.clone(), paw: paw.clone() });
     let page_host = host.clone().unwrap_or_else(|| "localhost".into());
     for (addr, listener) in listeners {
         info!("listening on http://{addr}/");
@@ -213,6 +244,9 @@ async fn main() -> Result<()> {
 
     shutdown_signal().await;
     info!("shutting down");
+    if let Some(p) = &paw {
+        let _ = p.tx.send(PawCmd::Shutdown);
+    }
     let _ = handle.tx.send(EngineMsg::Shutdown);
     let _ = tokio::time::timeout(Duration::from_secs(2), engine_task).await;
     Ok(())

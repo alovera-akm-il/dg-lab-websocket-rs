@@ -45,7 +45,7 @@ async fn start() -> Server {
     let (state, handle, rx) = Engine::new(cfg.clone(), cfg, dir.clone(), library, &load_workspace(&dir), pairing, out_tx, std::time::Instant::now());
     engine::spawn(state, rx);
     tokio::spawn(controller::run(format!("ws://127.0.0.1:{}/v4", addr.port()), handle.tx.clone(), out_rx));
-    let app = web::router(AppState { relay, engine: handle.clone() });
+    let app = web::router(AppState { relay, engine: handle.clone(), paw: None });
     tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
     Server { addr, dir, engine: handle }
 }

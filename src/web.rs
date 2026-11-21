@@ -20,6 +20,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     engine::{EngineHandle, EngineMsg},
+    pawprint::manager::{PawCmd, PawHandle},
     qr,
     relay::Relay,
 };
@@ -35,6 +36,8 @@ struct Assets;
 pub struct AppState {
     pub relay: Arc<Relay>,
     pub engine: EngineHandle,
+    /// The Pawprints, if this run has any support for them.
+    pub paw: Option<PawHandle>,
 }
 
 /// The page's own routes, and a fallback that serves the page or, for a WebSocket upgrade on any other path, the relay.
@@ -84,9 +87,16 @@ async fn ui_ws(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketA
         keepalive.tick().await;
         // subscribe before reading the latest state, so nothing in between is missed
         let mut events = s.engine.events.subscribe();
+        let mut paw_events = s.paw.as_ref().map(|p| p.events.subscribe());
         let first = s.engine.latest.borrow().clone();
         if !first.is_empty() && sink.send(Message::Text(first.to_string().into())).await.is_err() {
             return;
+        }
+        if let Some(p) = &s.paw {
+            let first = p.latest.borrow().clone();
+            if !first.is_empty() && sink.send(Message::Text(first.to_string().into())).await.is_err() {
+                return;
+            }
         }
         loop {
             tokio::select! {
@@ -99,8 +109,24 @@ async fn ui_ws(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketA
                     }
                     Err(RecvError::Closed) => break,
                 },
+                ev = async { match paw_events.as_mut() { Some(r) => r.recv().await, None => std::future::pending().await } } => match ev {
+                    Ok(text) => if sink.send(Message::Text(text.to_string().into())).await.is_err() { break },
+                    Err(RecvError::Lagged(_)) => {
+                        // fell behind on the live readings: the list is what matters, and the next reading follows at once
+                        if let Some(p) = &s.paw {
+                            let latest = p.latest.borrow().clone();
+                            if sink.send(Message::Text(latest.to_string().into())).await.is_err() { break }
+                        }
+                    }
+                    Err(RecvError::Closed) => paw_events = None,
+                },
                 msg = stream.next() => match msg {
                     Some(Ok(Message::Text(t))) => match serde_json::from_str::<Value>(t.as_str()) {
+                        Ok(v) if PawCmd::is_paw(&v) => match (&s.paw, PawCmd::from_ui(&v)) {
+                            (Some(p), Some(cmd)) => { let _ = p.tx.send(cmd); }
+                            (None, _) => warn!("page asked for a Pawprint action but this run has no Pawprint support"),
+                            (_, None) => warn!("page sent a Pawprint command this program does not understand: {v}"),
+                        },
                         Ok(v) => { let _ = s.engine.tx.send(EngineMsg::Ui(v)); }
                         Err(e) => warn!("page sent something that is not JSON: {e}"),
                     },

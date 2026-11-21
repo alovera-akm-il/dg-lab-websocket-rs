@@ -1,0 +1,589 @@
+//! Keeps the Pawprints: the saved list, finding them when they switch on, connecting by itself, watching each link, and telling the
+//! page. One task owns everything; scans and links run in tasks of their own and report back by message.
+//!
+//! Nothing here can change a level on a box. Phase 2 adds the rules, which will act through the engine's own commands.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tracing::{debug, info, warn};
+
+use super::{
+    backend::{Backend, Found, LinkEvent},
+    proto::{self, Report, Sample},
+    store::{self, Saved, SavedPaw},
+};
+use crate::config::ConfigDir;
+
+/// What the page asks of the Pawprints.
+#[derive(Debug, PartialEq)]
+pub enum PawCmd {
+    /// Look for Pawprints that are not saved yet.
+    Scan,
+    /// Save one found by a scan and connect it.
+    Pair { addr: String },
+    Connect { id: String },
+    Disconnect { id: String },
+    Forget { id: String },
+    Rename { id: String, name: String },
+    Auto { id: String, on: bool },
+    /// Flash its lights white for two seconds, to tell which one it is.
+    Identify { id: String },
+    Shutdown,
+}
+
+impl PawCmd {
+    /// A command from the page (`{ "cmd": "pawScan", "arg": {...} }`), or `None` if it is not one of these.
+    pub fn from_ui(v: &Value) -> Option<PawCmd> {
+        let cmd = v.get("cmd")?.as_str()?;
+        let arg = v.get("arg").cloned().unwrap_or(Value::Null);
+        let s = |k: &str| arg.get(k).and_then(Value::as_str).map(str::to_string);
+        Some(match cmd {
+            "pawScan" => PawCmd::Scan,
+            "pawPair" => PawCmd::Pair { addr: s("addr")? },
+            "pawConnect" => PawCmd::Connect { id: s("id")? },
+            "pawDisconnect" => PawCmd::Disconnect { id: s("id")? },
+            "pawForget" => PawCmd::Forget { id: s("id")? },
+            "pawRename" => PawCmd::Rename { id: s("id")?, name: s("name")? },
+            "pawAuto" => PawCmd::Auto { id: s("id")?, on: arg.get("on").and_then(Value::as_bool)? },
+            "pawIdentify" => PawCmd::Identify { id: s("id")? },
+            _ => return None,
+        })
+    }
+
+    pub fn is_paw(v: &Value) -> bool {
+        v.get("cmd").and_then(Value::as_str).is_some_and(|c| c.starts_with("paw"))
+    }
+}
+
+/// What the web layer needs from the Pawprints.
+#[derive(Clone)]
+pub struct PawHandle {
+    pub tx: mpsc::UnboundedSender<PawCmd>,
+    /// The live readings (`{"t":"paw",...}`) and every change to the list (`{"t":"pawprints",...}`), as JSON text.
+    pub events: broadcast::Sender<Arc<str>>,
+    /// The latest `pawprints` message, for a page that has just connected.
+    pub latest: watch::Receiver<Arc<str>>,
+}
+
+/// How often things happen. The tests shorten them.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Between looks for saved Pawprints that are not connected.
+    pub watch_every: Duration,
+    pub scan_secs: f32,
+    pub connect_timeout: Duration,
+    /// The pause after the first command, before the raw reports are asked for.
+    pub after_first_command: Duration,
+    /// No report for this long and the link is checked.
+    pub silence: Duration,
+    /// No report for this long and the link is dropped, even if the system still says connected.
+    pub dead: Duration,
+    pub publish_every: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            watch_every: Duration::from_secs(5),
+            scan_secs: 2.5,
+            connect_timeout: Duration::from_secs(20),
+            after_first_command: Duration::from_millis(200),
+            silence: Duration::from_millis(proto::SILENCE_MS),
+            dead: Duration::from_secs(5),
+            publish_every: Duration::from_millis(250),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    /// Not heard. Looked for again every few seconds if it connects by itself.
+    Waiting,
+    /// Heard, and not being connected (it does not connect by itself, or it was disconnected by the person).
+    Seen,
+    Connecting,
+    Connected,
+    /// It was connected and the link dropped.
+    Lost,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Waiting => "waiting",
+            Status::Seen => "seen",
+            Status::Connecting => "connecting",
+            Status::Connected => "connected",
+            Status::Lost => "lost",
+        }
+    }
+}
+
+struct LinkCtl {
+    epoch: u64,
+    write: mpsc::UnboundedSender<Vec<u8>>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+struct Dev {
+    saved: SavedPaw,
+    status: Status,
+    battery: Option<u8>,
+    rssi: Option<i16>,
+    last_seen: Option<Instant>,
+    link: Option<LinkCtl>,
+    /// The person disconnected it: it stays so until they connect it again.
+    held_off: bool,
+    last_seq: Option<u8>,
+    reports: u64,
+    missed: u64,
+    error: Option<String>,
+}
+
+impl Dev {
+    fn new(saved: SavedPaw) -> Self {
+        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, reports: 0, missed: 0, error: None }
+    }
+}
+
+enum Internal {
+    Scanned { for_pair: bool, result: Result<Vec<Found>, String> },
+    Up { addr: String, epoch: u64 },
+    Report { addr: String, epoch: u64, report: Report },
+    Down { addr: String, epoch: u64, reason: String, was_up: bool },
+}
+
+struct Manager {
+    dir: ConfigDir,
+    backend: Arc<dyn Backend>,
+    timing: Timing,
+    saved: Saved,
+    devs: Vec<Dev>,
+    internal_tx: mpsc::UnboundedSender<Internal>,
+    events: broadcast::Sender<Arc<str>>,
+    latest: watch::Sender<Arc<str>>,
+    scanning: bool,
+    found: Vec<Found>,
+    /// A scan is running because the page asked for one (as opposed to the watch for saved Pawprints).
+    pair_scan: bool,
+    next_gen: u64,
+    last_watch: Instant,
+    last_publish: Instant,
+    dirty: bool,
+    note: Option<String>,
+}
+
+/// Starts the Pawprint manager. It runs until `PawCmd::Shutdown`.
+pub fn spawn(dir: ConfigDir, backend: Arc<dyn Backend>, timing: Timing) -> PawHandle {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (events, _) = broadcast::channel(256);
+    let (latest, latest_rx) = watch::channel::<Arc<str>>(Arc::from(""));
+    let (internal_tx, internal_rx) = mpsc::unbounded_channel();
+    let saved = store::load(&dir);
+    let devs = saved.pawprints.iter().cloned().map(Dev::new).collect();
+    let now = Instant::now();
+    let mut m = Manager {
+        dir,
+        backend,
+        timing,
+        saved,
+        devs,
+        internal_tx,
+        events: events.clone(),
+        latest,
+        scanning: false,
+        found: Vec::new(),
+        pair_scan: false,
+        next_gen: 0,
+        last_watch: now - timing.watch_every,
+        last_publish: now,
+        dirty: true,
+        note: None,
+    };
+    m.publish(now);
+    tokio::spawn(async move { m.run(rx, internal_rx).await });
+    PawHandle { tx, events, latest: latest_rx }
+}
+
+impl Manager {
+    async fn run(&mut self, mut rx: mpsc::UnboundedReceiver<PawCmd>, mut internal: mpsc::UnboundedReceiver<Internal>) {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                cmd = rx.recv() => match cmd {
+                    Some(PawCmd::Shutdown) | None => break,
+                    Some(c) => self.command(c),
+                },
+                Some(msg) = internal.recv() => self.internal(msg),
+                _ = tick.tick() => {}
+            }
+            let now = Instant::now();
+            self.watch(now);
+            // a changed list goes out at once; an unchanged one every two seconds, so a page that joined late has it soon
+            if (self.dirty && now.duration_since(self.last_publish) >= self.timing.publish_every) || now.duration_since(self.last_publish) >= Duration::from_secs(2) {
+                self.publish(now);
+            }
+        }
+        for d in &mut self.devs {
+            if let Some(mut l) = d.link.take()
+                && let Some(s) = l.stop.take()
+            {
+                let _ = s.send(());
+            }
+        }
+    }
+
+    // ---------- commands from the page ----------
+
+    fn index(&self, id: &str) -> Option<usize> {
+        self.devs.iter().position(|d| d.saved.addr == store::normalise(id))
+    }
+
+    fn command(&mut self, c: PawCmd) {
+        match c {
+            PawCmd::Scan => self.start_scan(true),
+            PawCmd::Pair { addr } => {
+                let i = self.saved.add(&addr);
+                if i == self.devs.len() {
+                    self.devs.push(Dev::new(self.saved.pawprints[i].clone()));
+                }
+                self.found.retain(|f| f.addr != store::normalise(&addr));
+                self.save();
+                info!("Pawprint {} saved as {:?}", self.devs[i].saved.addr, self.devs[i].saved.name);
+                self.devs[i].held_off = false;
+                self.start_connect(i);
+            }
+            PawCmd::Connect { id } => {
+                if let Some(i) = self.index(&id) {
+                    self.devs[i].held_off = false;
+                    if !matches!(self.devs[i].status, Status::Connected | Status::Connecting) {
+                        self.start_connect(i);
+                    }
+                }
+            }
+            PawCmd::Disconnect { id } => {
+                if let Some(i) = self.index(&id) {
+                    self.devs[i].held_off = true;
+                    self.stop_link(i);
+                    self.devs[i].status = Status::Seen;
+                    info!("Pawprint {:?} disconnected by the person", self.devs[i].saved.name);
+                }
+            }
+            PawCmd::Forget { id } => {
+                if let Some(i) = self.index(&id) {
+                    self.stop_link(i);
+                    let d = self.devs.remove(i);
+                    self.saved.pawprints.retain(|w| w.addr != d.saved.addr);
+                    self.save();
+                    info!("Pawprint {:?} ({}) forgotten", d.saved.name, d.saved.addr);
+                }
+            }
+            PawCmd::Rename { id, name } => {
+                let name = name.trim().chars().take(40).collect::<String>();
+                if let (Some(i), false) = (self.index(&id), name.is_empty()) {
+                    self.devs[i].saved.name = name.clone();
+                    self.saved.pawprints[i].name = name;
+                    self.save();
+                }
+            }
+            PawCmd::Auto { id, on } => {
+                if let Some(i) = self.index(&id) {
+                    self.devs[i].saved.auto = on;
+                    self.saved.pawprints[i].auto = on;
+                    self.save();
+                }
+            }
+            PawCmd::Identify { id } => {
+                if let Some(l) = self.index(&id).and_then(|i| self.devs[i].link.as_ref()) {
+                    let _ = l.write.send(proto::lights(7).to_vec());
+                    let w = l.write.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let _ = w.send(proto::lights(1).to_vec());
+                    });
+                }
+            }
+            PawCmd::Shutdown => {}
+        }
+        self.dirty = true;
+    }
+
+    fn save(&self) {
+        store::save(&self.dir, &self.saved);
+    }
+
+    // ---------- looking, connecting ----------
+
+    fn start_scan(&mut self, for_pair: bool) {
+        if self.scanning {
+            // a look is already running; the page's one will use its result too
+            self.pair_scan |= for_pair;
+            return;
+        }
+        self.scanning = true;
+        self.pair_scan = for_pair;
+        if for_pair {
+            self.found.clear();
+        }
+        let (backend, tx, secs) = (self.backend.clone(), self.internal_tx.clone(), self.timing.scan_secs);
+        tokio::spawn(async move {
+            let result = backend.scan(secs).await;
+            let _ = tx.send(Internal::Scanned { for_pair, result });
+        });
+        self.dirty = true;
+    }
+
+    /// Finds the saved Pawprints that should be connected: a look every few seconds while one that connects by itself is not up.
+    fn watch(&mut self, now: Instant) {
+        let wanted = self.devs.iter().any(|d| matches!(d.status, Status::Waiting | Status::Seen | Status::Lost));
+        if wanted && !self.scanning && now.duration_since(self.last_watch) >= self.timing.watch_every {
+            self.last_watch = now;
+            self.start_scan(false);
+        }
+    }
+
+    fn start_connect(&mut self, i: usize) {
+        self.stop_link(i);
+        self.next_gen += 1;
+        let epoch = self.next_gen;
+        let (wtx, wrx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let d = &mut self.devs[i];
+        d.status = Status::Connecting;
+        d.error = None;
+        d.link = Some(LinkCtl { epoch, write: wtx, stop: Some(stop_tx) });
+        let (backend, tx, addr, t) = (self.backend.clone(), self.internal_tx.clone(), d.saved.addr.clone(), self.timing);
+        tokio::spawn(run_link(backend, addr, epoch, tx, wrx, stop_rx, t));
+        self.dirty = true;
+    }
+
+    fn stop_link(&mut self, i: usize) {
+        if let Some(mut l) = self.devs[i].link.take()
+            && let Some(s) = l.stop.take()
+        {
+            let _ = s.send(());
+        }
+    }
+
+    // ---------- what the tasks report ----------
+
+    fn internal(&mut self, msg: Internal) {
+        let now = Instant::now();
+        match msg {
+            Internal::Scanned { for_pair, result } => {
+                self.scanning = false;
+                match result {
+                    Err(e) => {
+                        warn!("looking for Pawprints failed: {e}");
+                        self.note = Some(e);
+                    }
+                    Ok(found) => {
+                        self.note = None;
+                        for f in &found {
+                            if let Some(i) = self.index(&f.addr) {
+                                let d = &mut self.devs[i];
+                                d.rssi = f.rssi;
+                                if f.fresh() {
+                                    d.last_seen = Some(now);
+                                }
+                            }
+                        }
+                        // the ones to connect by themselves
+                        let go: Vec<usize> = (0..self.devs.len())
+                            .filter(|&i| {
+                                let d = &self.devs[i];
+                                d.saved.auto && !d.held_off && matches!(d.status, Status::Waiting | Status::Seen | Status::Lost) && found.iter().any(|f| f.addr == d.saved.addr && f.fresh())
+                            })
+                            .collect();
+                        for i in go {
+                            info!("Pawprint {:?} is switched on: connecting", self.devs[i].saved.name);
+                            self.start_connect(i);
+                        }
+                        // the ones not connecting: heard (switched on) or not
+                        for d in &mut self.devs {
+                            if matches!(d.status, Status::Waiting | Status::Seen) {
+                                d.status = if found.iter().any(|f| f.addr == d.saved.addr && f.fresh()) { Status::Seen } else { Status::Waiting };
+                            }
+                        }
+                        if for_pair || self.pair_scan {
+                            self.found = found.into_iter().filter(|f| f.fresh() && self.saved.find(&f.addr).is_none()).collect();
+                        }
+                    }
+                }
+                self.pair_scan = false;
+            }
+            Internal::Up { addr, epoch } => {
+                if let Some(i) = self.live_index(&addr, epoch) {
+                    let d = &mut self.devs[i];
+                    d.status = Status::Connected;
+                    d.error = None;
+                    d.last_seq = None;
+                    d.reports = 0;
+                    d.missed = 0;
+                    d.last_seen = Some(now);
+                    info!("Pawprint {:?} connected", d.saved.name);
+                }
+            }
+            Internal::Report { addr, epoch, report } => {
+                let Some(i) = self.live_index(&addr, epoch) else { return };
+                match report {
+                    Report::Status { battery, .. } => self.devs[i].battery = Some(battery),
+                    Report::Raw(s) => self.sample(i, s, now),
+                    Report::Other(b) => debug!("Pawprint {:?} sent something this program does not use: {:02x?}", self.devs[i].saved.name, b),
+                }
+            }
+            Internal::Down { addr, epoch, reason, was_up } => {
+                if let Some(i) = self.live_index(&addr, epoch) {
+                    let d = &mut self.devs[i];
+                    d.link = None;
+                    let requested = d.held_off;
+                    d.status = if requested { Status::Seen } else if was_up { Status::Lost } else { Status::Waiting };
+                    d.error = (!requested).then(|| reason.clone());
+                    if was_up && !requested {
+                        warn!("Pawprint {:?} lost its link: {reason}", d.saved.name);
+                    } else if !was_up && !requested {
+                        info!("Pawprint {:?} did not connect: {reason}", d.saved.name);
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The device for a message, if the message is from its current link (an older link's late messages are ignored).
+    fn live_index(&self, addr: &str, epoch: u64) -> Option<usize> {
+        let i = self.index(addr)?;
+        (self.devs[i].link.as_ref()?.epoch == epoch).then_some(i)
+    }
+
+    fn sample(&mut self, i: usize, s: Sample, _now: Instant) {
+        let d = &mut self.devs[i];
+        if let Some(prev) = d.last_seq {
+            d.missed += proto::missed(prev, s.seq) as u64;
+        }
+        d.last_seq = Some(s.seq);
+        d.reports += 1;
+        if self.events.receiver_count() > 0 {
+            let r = s.row();
+            let _ = self.events.send(Arc::from(json!({ "t": "paw", "id": d.saved.addr, "s": r }).to_string()));
+        }
+    }
+
+    // ---------- telling the page ----------
+
+    pub fn snapshot(&self, now: Instant) -> Value {
+        let list: Vec<Value> = self
+            .devs
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.saved.addr,
+                    "name": d.saved.name,
+                    "model": proto::NAMES[0],
+                    "auto": d.saved.auto,
+                    "status": d.status.name(),
+                    "battery": d.battery,
+                    "rssi": d.rssi,
+                    "reports": d.reports,
+                    "missed": d.missed,
+                    "seenAgo": d.last_seen.map(|t| now.duration_since(t).as_secs()),
+                    "error": d.error,
+                })
+            })
+            .collect();
+        json!({
+            "t": "pawprints",
+            "backend": self.backend.name(),
+            "pawprints": list,
+            "scan": { "running": self.scanning && self.pair_scan, "found": self.found.iter().map(|f| json!({ "addr": f.addr, "rssi": f.rssi })).collect::<Vec<_>>() },
+            "note": self.note,
+        })
+    }
+
+    fn publish(&mut self, now: Instant) {
+        self.dirty = false;
+        self.last_publish = now;
+        let text: Arc<str> = Arc::from(self.snapshot(now).to_string());
+        let _ = self.latest.send(text.clone());
+        let _ = self.events.send(text);
+    }
+}
+
+/// One Pawprint's connection, from connecting to the link going down.
+async fn run_link(
+    backend: Arc<dyn Backend>,
+    addr: String,
+    epoch: u64,
+    tx: mpsc::UnboundedSender<Internal>,
+    mut write_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut stop: oneshot::Receiver<()>,
+    t: Timing,
+) {
+    let down = |reason: String, was_up: bool| {
+        let _ = tx.send(Internal::Down { addr: addr.clone(), epoch, reason, was_up });
+    };
+    let mut link = tokio::select! {
+        r = tokio::time::timeout(t.connect_timeout, backend.connect(&addr)) => match r {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => return down(e, false),
+            Err(_) => return down("it did not answer in time".into(), false),
+        },
+        _ = &mut stop => return down("disconnected".into(), false),
+    };
+    // the vendor wants a `50` straight after connecting; then the raw reports are asked for
+    if let Err(e) = link.write(&proto::no_trigger()).await {
+        link.close().await;
+        return down(format!("the first command failed: {e}"), false);
+    }
+    tokio::time::sleep(t.after_first_command).await;
+    if let Err(e) = link.write(&proto::raw_sensor()).await {
+        link.close().await;
+        return down(format!("asking for the sensor reports failed: {e}"), false);
+    }
+    let _ = tx.send(Internal::Up { addr: addr.clone(), epoch });
+    let mut last = Instant::now();
+    let mut check_at = last + t.silence;
+    loop {
+        tokio::select! {
+            _ = &mut stop => {
+                link.close().await;
+                return down("disconnected".into(), true);
+            }
+            w = write_rx.recv() => if let Some(b) = w
+                && let Err(e) = link.write(&b).await
+            {
+                debug!("write to {addr} failed: {e}");
+            },
+            ev = link.next() => match ev {
+                LinkEvent::Data(d) => {
+                    last = Instant::now();
+                    check_at = last + t.silence;
+                    let _ = tx.send(Internal::Report { addr: addr.clone(), epoch, report: proto::decode(&d) });
+                }
+                LinkEvent::Down(why) => return down(why, true),
+            },
+            _ = tokio::time::sleep_until(check_at.into()) => {
+                // quiet for a second: is it still connected? A false report from the system is not enough to give up on, silence is.
+                if !link.alive().await {
+                    return down("the system says it is no longer connected".into(), true);
+                }
+                if last.elapsed() >= t.dead {
+                    link.close().await;
+                    return down(format!("no reports for {} s", t.dead.as_secs()), true);
+                }
+                // still quiet, still connected: look again after another quiet stretch
+                check_at = Instant::now() + t.silence;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manager_tests.rs"]
+mod tests;
