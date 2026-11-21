@@ -319,6 +319,8 @@
       </ul>
     </section>
 
+    <section class="panel paw-panel" id="pawPanel" aria-labelledby="pawPanelTitle" hidden></section>
+
     <div class="playlists" id="playlists"></div>
   </div>
 </main>
@@ -367,8 +369,13 @@
   <div class="paw-tabs" id="pawTabs" role="tablist"></div>
   <div class="offcanvas-body">
     <div class="paw-pane" id="pawLive" role="tabpanel"></div>
+    <div class="paw-pane" id="pawRules" role="tabpanel" hidden></div>
     <div class="paw-pane" id="pawManage" role="tabpanel" hidden></div>
+    <div class="paw-pane" id="pawSafety" role="tabpanel" hidden></div>
+    <div class="paw-pane" id="pawLogPane"></div>
   </div>
+  <!-- inside the sheet, so that its focus trap lets the fields be used -->
+  <aside class="paw-drawer" id="pawEditor" aria-label="Pawprint rule" aria-hidden="true"></aside>
 </div>
 
 <div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsTitle" aria-hidden="true">
@@ -513,5 +520,6 @@
   })();
 </script>
 <script src="js/pawprint.js"></script>
+<script src="js/pawprint-rules.js"></script>
 </body>
 </html>

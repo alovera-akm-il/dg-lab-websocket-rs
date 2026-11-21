@@ -62,6 +62,7 @@
     var $c = $('#btnPaw'), n = list.pawprints.filter(up).length, lost = list.pawprints.filter(function (d) { return d.status === 'lost'; });
     var one = list.pawprints.filter(up)[0], trying = list.pawprints.some(function (d) { return d.status === 'connecting'; });
     var txt = lost.length ? lost[0].name + ' lost' : n === 1 ? one.name + (one.battery != null ? ', ' + one.battery + '%' : '') : n > 1 ? n + ' Pawprints' : trying ? 'Connecting...' : list.pawprints.length ? 'Waiting for ' + list.pawprints[0].name : 'Pair a Pawprint';
+    if (n && !list.armed && list.rules.some(function (r) { return r.on; })) txt += ', rules off';
     $c.prop('hidden', false).attr('data-state', lost.length ? 'lost' : n ? 'up' : trying ? 'trying' : 'none').find('.txt').text(txt);
   }
 
@@ -75,13 +76,16 @@
     $('#pawRail').prop('hidden', false).html(
       '<div class="paw-head"><h2 id="pawRailTitle">Pawprints</h2><span class="grow"></span><span class="fine">' + (list.pawprints.length ? n + ' of ' + list.pawprints.length + ' connected' : 'none paired') + '</span></div>' +
       '<div class="paw-list">' + (list.pawprints.map(rowHtml).join('') || '<p class="fine" style="margin:6px 0 0">A Pawprint is a wireless button that senses presses, movement and tilt. Pair one to see its readings here.</p>') + '</div>' +
-      '<div class="d-flex gap-2 mt-3 flex-wrap">' + (list.pawprints.length ? '<button type="button" class="btn btn-quiet btn-sm" data-paw-open="live">Live readings</button>' : '') + '<button type="button" class="btn btn-quiet btn-sm" data-paw-open="manage">' + (list.pawprints.length ? 'Add or manage' : 'Pair a Pawprint') + '</button></div>');
+      (window.PawRules && list.pawprints.length ? window.PawRules.railHtml(list) : '') +
+      '<div class="d-flex gap-2 mt-3 flex-wrap">' + (list.pawprints.length ? '<button type="button" class="btn btn-quiet btn-sm" data-paw-open="live">Live readings</button><button type="button" class="btn btn-quiet btn-sm" data-paw-open="rules">Rules</button>' : '') + '<button type="button" class="btn btn-quiet btn-sm" data-paw-open="manage">' + (list.pawprints.length ? 'Add or manage' : 'Pair a Pawprint') + '</button></div>');
   }
 
   // ---------- the sheet ----------
+  var PANES = { live: '#pawLive', rules: '#pawRules', manage: '#pawManage', safety: '#pawSafety' };
   function renderTabs() {
-    $('#pawTabs').html([['live', 'Live readings'], ['manage', 'Pawprints']].map(function (t) { return '<button type="button" role="tab" data-paw-tab="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '" aria-selected="' + (tab === t[0]) + '">' + t[1] + '</button>'; }).join(''));
-    $('#pawLive').prop('hidden', tab !== 'live'); $('#pawManage').prop('hidden', tab !== 'manage');
+    var n = list ? list.rules.filter(function (r) { return r.on; }).length : 0;
+    $('#pawTabs').html([['live', 'Live readings'], ['rules', 'Rules' + (list && list.rules.length ? ' <span class="fine">' + n + '</span>' : '')], ['manage', 'Pawprints'], ['safety', 'Safety']].map(function (t) { return '<button type="button" role="tab" data-paw-tab="' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '" aria-selected="' + (tab === t[0]) + '">' + t[1] + '</button>'; }).join(''));
+    Object.keys(PANES).forEach(function (k) { $(PANES[k]).prop('hidden', tab !== k); });
   }
 
   function buildLive() {
@@ -130,6 +134,7 @@
     memoized('tabs', tab, renderTabs);
     if (!$('#pawLive .paw-sig').length) buildLive();
     renderLiveHeader();
+    if (window.PawRules) window.PawRules.renderSheet(list);
     if (renaming && document.activeElement && document.activeElement.id === 'pawName') return;     // never redraw under someone typing a name
     memoized('manage', [list, forgetArmed, renaming], function () { $('#pawManage').html(manageHtml()); if (renaming) $('#pawName').trigger('focus').trigger('select'); });
   }
@@ -138,8 +143,9 @@
     if (!list) return;
     var ids = list.pawprints.map(function (d) { return d.id; });
     if (!sel || ids.indexOf(sel) < 0) sel = (list.pawprints.filter(up)[0] || list.pawprints[0] || {}).id || null;
-    memoized('chip', list.pawprints.map(function (d) { return [d.name, d.status, d.battery]; }), renderChip);
-    memoized('rail', [list.pawprints.map(function (d) { return [d.id, d.name, d.status, d.battery, d.rssi]; }), sel], renderRail);
+    memoized('chip', [list.pawprints.map(function (d) { return [d.name, d.status, d.battery]; }), list.armed, list.rules.map(function (r) { return r.on; })], renderChip);
+    memoized('rail', [list.pawprints.map(function (d) { return [d.id, d.name, d.status, d.battery, d.rssi]; }), sel, list.armed, list.cap, list.rules.length], renderRail);
+    if (window.PawRules) window.PawRules.renderPanel(list);
     if (sheetOpen()) renderSheet();
     requestDraw();
   }
@@ -158,6 +164,7 @@
       var Y = function (v) { return H - 3 - (v - g.min) / (g.max - g.min) * (H - 8); };
       c.strokeStyle = 'rgba(255,255,255,.07)'; c.lineWidth = 1;
       for (var i = 1; i < 4; i++) { var gy = Math.round(H * i / 4) + 0.5; c.beginPath(); c.moveTo(0, gy); c.lineTo(W, gy); c.stroke(); }
+      if (window.PawRules && list) window.PawRules.drawLimits(c, g, W, H, Y);
       var data = h ? h[g.k] : [];
       c.strokeStyle = css(g.color); c.lineWidth = 1.6; c.beginPath();
       var step = W / (HIST - 1), x0 = W - (data.length - 1) * step;
@@ -189,6 +196,17 @@
     renderSheet();
     bootstrap.Offcanvas.getOrCreateInstance($('#pawSheet')[0]).show();
   }
+
+  window.PawUI = {
+    send: send, esc: esc, byId: byId, up: up, bus: bus,
+    list: function () { return list; },
+    sel: function () { return sel; },
+    redraw: function () { memo.rail = null; memo.chip = null; renderAll(); },
+    requestDraw: requestDraw,
+    openSheet: function (t) { openSheet(t); },
+    sigs: SIGS,
+    hist: function () { return hist[sel]; }
+  };
 
   // listen at once: the server sends the list as the socket opens, which can be before the page has finished loading
   bus.subscribe(onMessage);

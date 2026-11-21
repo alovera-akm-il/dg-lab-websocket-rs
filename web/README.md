@@ -19,6 +19,7 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
 | `js/app.js` | UI. Renders from a state object and sends commands. Knows nothing about the transport. |
 | `js/backend-ws.js` | The real backend: a WebSocket to the server at `/ui/ws`, with reconnecting and an offline banner |
 | `js/pawprint.js` | The Pawprint chip, rail card and sheet (pairing and live readings). Appears only when the server sends a `pawprints` message |
+| `js/pawprint-rules.js` | The rules list and editor, the Safety tab, the on/off switch, the rules panel under Override, and the draggable limit lines |
 | `js/mock-backend.js` | The fake backend for the design preview (`?mock`). Not used otherwise. |
 | `js/mock-pawprint.js` | Pretend Pawprints for the design preview. Not used otherwise. |
 | `js/waveform.js` | Decodes waveform frames and draws their intensity as SVG paths |
@@ -74,4 +75,5 @@ Source-map comments were stripped from the minified files so browsers do not req
 
 - From the server: `{t:'pawprints', backend, pawprints:[{id, name, model, auto, status, battery, rssi, reports, missed, seenAgo, error}], scan:{running, found:[{addr, rssi}]}, note}` whenever the list changes and every two seconds; `status` is `connected`, `connecting`, `lost`, `seen` or `waiting`. And `{t:'paw', id, s:[button, movement, x, y, z, voltage]}`, ten a second for each connected Pawprint.
 - To the server: `pawScan`, `pawPair {addr}`, `pawConnect {id}`, `pawDisconnect {id}`, `pawForget {id}`, `pawRename {id, name}`, `pawAuto {id, on}`, `pawIdentify {id}`. The `id` is the Bluetooth address.
+- Rules (`js/pawprint-rules.js`): the list message also carries `rules` (each rule as saved, plus `rt: {active, fired, lastAgo}`), `armed`, `cap`, `onLoss` and `log: [{at, kind, text}]`. Commands: `pawArm {on}`, `pawCap {value}`, `pawLoss {mode: stop|keep|lower}`, `pawRuleSave {rule}` (id 0 for a new one), `pawRuleDelete {id}`, `pawRuleToggle {id, on}`, `pawRuleTry {id}`. A rule is `{id, name, on, src, when:{mode, span, combine, conds}, then:{type,...}, to:{box, ch}, lim:{cool, max, dry}}`.
 - A server with no Pawprint support (`--no-bluetooth`) sends none of this, and the page shows nothing for them.
