@@ -18,6 +18,8 @@ fn fast() -> Timing {
         silence: Duration::from_millis(120),
         dead: Duration::from_millis(500),
         publish_every: Duration::from_millis(15),
+        keepalive: Duration::from_secs(60),
+        recover_every: Duration::from_millis(40),
     }
 }
 
@@ -599,5 +601,21 @@ async fn creeping_steps_up_while_held_and_stops_at_its_limit() {
     assert_eq!(bumps.len(), 4, "{bumps:?}");
     assert!(bumps.iter().all(|(_, d)| *d == 1));
     assert!(log_has(&h, "stopped creeping"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_keepalive_asks_for_the_raw_reports_again_while_connected() {
+    let world = SimControl::new(&[A]);
+    world.power(A, true);
+    let dir = temp_dir("keepalive");
+    fs::write(store::path(&dir), SAVED_A).unwrap();
+    let timing = Timing { keepalive: Duration::from_millis(80), ..fast() };
+    let h = spawn(dir, Arc::new(SimBackend::new(world.clone())), timing, None);
+    until(&h, "connected", 3, |s| status(s, A) == "connected").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let raw = proto::raw_sensor().to_vec();
+    let n = world.written(A).iter().filter(|w| **w == raw).count();
+    assert!(n >= 4, "the first ask plus several keepalives, got {n}");
     h.tx.send(PawCmd::Shutdown).unwrap();
 }

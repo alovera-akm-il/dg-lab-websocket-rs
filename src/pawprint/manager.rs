@@ -112,6 +112,10 @@ pub struct Timing {
     /// No report for this long and the link is dropped, even if the system still says connected.
     pub dead: Duration,
     pub publish_every: Duration,
+    /// How often the raw-report command is sent again while connected. A Pawprint that hears nothing for a while may hang up.
+    pub keepalive: Duration,
+    /// How often a Pawprint that was lost a moment ago is looked for, for the first two minutes (then `watch_every`).
+    pub recover_every: Duration,
 }
 
 impl Default for Timing {
@@ -124,6 +128,8 @@ impl Default for Timing {
             silence: Duration::from_millis(proto::SILENCE_MS),
             dead: Duration::from_secs(5),
             publish_every: Duration::from_millis(250),
+            keepalive: Duration::from_secs(15),
+            recover_every: Duration::from_millis(1500),
         }
     }
 }
@@ -169,6 +175,8 @@ struct Dev {
     held_off: bool,
     last_seq: Option<u8>,
     prev_button: bool,
+    up_at: Option<Instant>,
+    lost_at: Option<Instant>,
     reports: u64,
     missed: u64,
     error: Option<String>,
@@ -176,7 +184,7 @@ struct Dev {
 
 impl Dev {
     fn new(saved: SavedPaw) -> Self {
-        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, prev_button: false, reports: 0, missed: 0, error: None }
+        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, prev_button: false, up_at: None, lost_at: None, reports: 0, missed: 0, error: None }
     }
 }
 
@@ -421,7 +429,10 @@ impl Manager {
     /// Finds the saved Pawprints that should be connected: a look every few seconds while one that connects by itself is not up.
     fn watch(&mut self, now: Instant) {
         let wanted = self.devs.iter().any(|d| matches!(d.status, Status::Waiting | Status::Seen | Status::Lost));
-        if wanted && !self.scanning && now.duration_since(self.last_watch) >= self.timing.watch_every {
+        // one that was up a moment ago is looked for much more often: it usually comes back as soon as it advertises again
+        let recent = self.devs.iter().any(|d| d.status == Status::Lost && d.lost_at.is_some_and(|t| now.duration_since(t) < Duration::from_secs(120)));
+        let every = if recent { self.timing.recover_every.min(self.timing.watch_every) } else { self.timing.watch_every };
+        if wanted && !self.scanning && now.duration_since(self.last_watch) >= every {
             self.last_watch = now;
             self.start_scan(false);
         }
@@ -506,6 +517,8 @@ impl Manager {
                     d.reports = 0;
                     d.missed = 0;
                     d.last_seen = Some(now);
+                    d.up_at = Some(now);
+                    d.lost_at = None;
                     info!("Pawprint {:?} connected", d.saved.name);
                 }
             }
@@ -524,8 +537,10 @@ impl Manager {
                     let requested = d.held_off;
                     d.status = if requested { Status::Seen } else if was_up { Status::Lost } else { Status::Waiting };
                     d.error = (!requested).then(|| reason.clone());
+                    let lived = d.up_at.take().map_or(0, |t| now.duration_since(t).as_secs());
                     if was_up && !requested {
-                        warn!("Pawprint {:?} lost its link: {reason}", d.saved.name);
+                        d.lost_at = Some(now);
+                        warn!("Pawprint {:?} lost its link after {lived} s ({} readings, {} missed, battery {:?}): {reason}", d.saved.name, d.reports, d.missed, d.battery);
                         self.lost_link(&addr);
                     } else if !was_up && !requested {
                         info!("Pawprint {:?} did not connect: {reason}", d.saved.name);
@@ -638,8 +653,13 @@ async fn run_link(
     let _ = tx.send(Internal::Up { addr: addr.clone(), epoch });
     let mut last = Instant::now();
     let mut check_at = last + t.silence;
+    let mut keepalive = tokio::time::interval_at(tokio::time::Instant::now() + t.keepalive, t.keepalive);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = keepalive.tick() => {
+                if let Err(e) = link.write(&proto::raw_sensor()).await { debug!("keepalive to {addr} failed: {e}"); }
+            }
             _ = &mut stop => {
                 link.close().await;
                 return down("disconnected".into(), true);

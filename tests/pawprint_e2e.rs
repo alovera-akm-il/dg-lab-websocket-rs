@@ -51,6 +51,8 @@ async fn start(world: &SimControl, saved: &str) -> SocketAddr {
         silence: Duration::from_millis(150),
         dead: Duration::from_millis(600),
         publish_every: Duration::from_millis(15),
+        keepalive: Duration::from_secs(60),
+        recover_every: Duration::from_millis(40),
     };
     let paw = manager::spawn(dir, Arc::new(SimBackend::new(world.clone())), timing, Some(Console { tx: handle.tx.clone(), state: handle.latest.clone() }));
     let app = web::router(AppState { relay: Relay::new(RelayConfig::default()), engine: handle, paw: Some(paw) });

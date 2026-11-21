@@ -110,7 +110,7 @@
         : d.status === 'connecting' ? '' : '<button type="button" class="btn btn-ink btn-sm" data-paw-act="connect" data-id="' + esc(d.id) + '">Connect now</button>';
       return '<div class="paw-item"><span class="dot" style="background:' + dotColor(d) + '"></span><div class="grow">' + name + '<div class="fine">' + (STATUS[d.status] || d.status) +
         (up(d) ? (d.rssi != null ? ', ' + d.rssi + ' dBm' : '') + (d.battery != null ? ', battery ' + d.battery + '%' : '') + (d.missed ? ', ' + d.missed + ' of ' + (d.reports + d.missed) + ' readings missed' : '') : ', last seen ' + ago(d.seenAgo)) +
-        '. Address ' + esc(d.id) + (d.error && !up(d) ? '. ' + esc(d.error) : '') + '</div></div>' +
+        '. Address ' + esc(d.id) + (d.error && !up(d) ? '. ' + esc(d.error) : '') + (d.status === 'lost' ? '. It stopped answering. It reconnects by itself once it advertises again; if its lights are off, press its button.' : '') + '</div></div>' +
         '<div class="form-check form-switch ps-0 m-0 d-flex align-items-center gap-2"><input class="form-check-input ms-0" type="checkbox" role="switch" id="pawAuto-' + esc(d.id) + '" data-paw-auto="' + esc(d.id) + '"' + (d.auto ? ' checked' : '') + '><label for="pawAuto-' + esc(d.id) + '" class="fine" style="margin:0;white-space:nowrap">Connect by itself</label></div>' +
         main + '<button type="button" class="btn btn-quiet btn-sm" data-paw-act="rename" data-id="' + esc(d.id) + '">Rename</button>' +
         '<button type="button" class="btn btn-quiet btn-sm" data-paw-act="forget" data-id="' + esc(d.id) + '"' + (forgetArmed === d.id ? ' style="color:var(--stop)"' : '') + '>' + (forgetArmed === d.id ? 'Really forget?' : 'Forget') + '</button></div>';
