@@ -27,3 +27,6 @@ rustc-ice-*.txt
 # Added by cargo
 
 /target
+
+# logs from the Pawprint probe runs
+tools/logs/
