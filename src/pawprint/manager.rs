@@ -220,9 +220,32 @@ struct Manager {
     armed: bool,
     /// What the rules have added to each channel's base level, by `box-1/A`; it is forgotten when the level is back at 0.
     bumped: HashMap<String, i32>,
+    /// What each rule has added to the base level of a channel (`(rule, "box-1/A")`): the total, and in how many steps. It is
+    /// forgotten with `bumped`.
+    given: HashMap<(u32, String), (i32, u32)>,
     /// The channels with an override a Pawprint rule started.
     mine: std::collections::HashSet<String>,
+    /// The temporary changes rules have stacked on a channel, by `box-1/A`.
+    stacks: HashMap<String, Stack>,
+    stack_check: Instant,
     log: VecDeque<LogRow>,
+}
+
+/// Temporary changes from one kind of trigger. Each time the trigger repeats its change is added and the time starts again for the
+/// whole stack. The console's override command holds only one change per channel, so the total is sent as that one.
+struct Stack {
+    kind: String,
+    wf: String,
+    items: Vec<StackItem>,
+    /// What was last sent, and when.
+    sent: i32,
+    sent_at: Instant,
+}
+
+struct StackItem {
+    rule: u32,
+    delta: i32,
+    ends: Instant,
 }
 
 struct Slot {
@@ -272,7 +295,10 @@ pub fn spawn(dir: ConfigDir, backend: Arc<dyn Backend>, timing: Timing, console:
         slots: Vec::new(),
         armed: false,
         bumped: HashMap::new(),
+        given: HashMap::new(),
         mine: Default::default(),
+        stacks: HashMap::new(),
+        stack_check: now,
         log: VecDeque::new(),
     };
     m.slots = m.saved.rules.iter().cloned().map(Slot::new).collect();
@@ -296,6 +322,7 @@ impl Manager {
             }
             let now = Instant::now();
             self.watch(now);
+            self.stacks_tick(now);
             // a changed list goes out at once; an unchanged one every two seconds, so a page that joined late has it soon
             if (self.dirty && now.duration_since(self.last_publish) >= self.timing.publish_every) || now.duration_since(self.last_publish) >= Duration::from_secs(2) {
                 self.publish(now);
@@ -382,8 +409,10 @@ impl Manager {
             }
             PawCmd::Arm { on } => self.arm(on),
             PawCmd::Cap { value } => {
-                self.saved.cap = value.clamp(0, 60);
+                self.saved.cap = value.clamp(0, 100);
                 self.save();
+                // a stack that was over the new limit is brought down to it now
+                self.restack(Instant::now());
                 self.note_log("info", format!("The Pawprints may now add at most +{} to a channel", self.saved.cap));
             }
             PawCmd::Loss { mode } => {
@@ -601,7 +630,11 @@ impl Manager {
             "pawprints": list,
             "scan": { "running": self.scanning && self.pair_scan, "found": self.found.iter().map(|f| json!({ "addr": f.addr, "rssi": f.rssi })).collect::<Vec<_>>() },
             "note": self.note,
-            "rules": self.slots.iter().map(|k| k.json(now)).collect::<Vec<_>>(),
+            "rules": self.slots.iter().map(|k| {
+                let mut v = k.json(now);
+                v["rt"]["stack"] = self.stack_of(k.rule.id);
+                v
+            }).collect::<Vec<_>>(),
             "armed": self.armed,
             "cap": self.saved.cap,
             "onLoss": self.saved.on_loss,

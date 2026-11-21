@@ -185,7 +185,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-236 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
+244 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 

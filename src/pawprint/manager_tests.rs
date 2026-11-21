@@ -393,9 +393,10 @@ async fn the_pawprint_limit_cuts_what_a_rule_may_add() {
     assert_eq!(arg["delta"], 15, "asked for +40, allowed +15");
     assert!(log_has(&h, "cut to the Pawprint limit of +15"));
     // a reduction is never cut
-    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Down", shake(), serde_json::json!({ "type": "override", "delta": -40, "dur": 5, "wf": "SHADE" }))) }).unwrap();
+    // (on another kind of trigger, so that it replaces the first and does not stack on it)
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Down", serde_json::json!({ "type": "press" }), serde_json::json!({ "type": "override", "delta": -40, "dur": 5, "wf": "SHADE" }))) }).unwrap();
     until(&h, "second rule", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 2)).await;
-    shake_it(&world).await;
+    press_it(&world).await;
     let sent = con.sent();
     assert!(sent.iter().any(|(n, a)| n == "override" && a["delta"] == -40), "{sent:?}");
     h.tx.send(PawCmd::Shutdown).unwrap();
@@ -617,5 +618,228 @@ async fn a_keepalive_asks_for_the_raw_reports_again_while_connected() {
     let raw = proto::raw_sensor().to_vec();
     let n = world.written(A).iter().filter(|w| **w == raw).count();
     assert!(n >= 4, "the first ask plus several keepalives, got {n}");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+// ---------- stacking, and editing live ----------
+
+fn overrides_on(sent: &[(String, Value)], ch: &str) -> Vec<(i64, i64)> {
+    sent.iter().filter(|(n, a)| n == "override" && a["ch"] == ch).map(|(_, a)| (a["delta"].as_i64().unwrap_or(0), a["dur"].as_i64().unwrap_or(0))).collect()
+}
+
+async fn press_it(world: &SimControl) {
+    world.with(A, |d| d.button = true);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    world.with(A, |d| d.button = false);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+}
+
+#[tokio::test]
+async fn the_same_kind_of_trigger_stacks_and_another_kind_replaces() {
+    let (h, mut con, world) = ready("r-stack").await;
+    h.tx.send(PawCmd::Cap { value: 40 }).unwrap();
+    let mut shaky = rule("Shake", shake(), serde_json::json!({ "type": "override", "delta": 10, "dur": 20, "wf": "SHADE" }));
+    shaky.to.ch = "A".into();
+    let mut presser = rule("Press", serde_json::json!({ "type": "press" }), serde_json::json!({ "type": "override", "delta": 3, "dur": 20, "wf": "SHADE" }));
+    presser.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(shaky) }).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(presser) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with two rules", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 2)).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    let ovs = overrides_on(&con.sent(), "A");
+    assert_eq!(ovs.iter().map(|o| o.0).collect::<Vec<_>>(), vec![10, 20, 30], "each shake is added on top: {ovs:?}");
+    assert!(log_has(&h, "stacked 3 deep, +30 now"));
+    let rule_json = snap(&h)["rules"][0].clone();
+    assert_eq!(rule_json["rt"]["stack"]["layers"], 3);
+    assert_eq!(rule_json["rt"]["stack"]["total"], 30);
+    // a press is another kind of trigger: it replaces the stack, it does not join it
+    press_it(&world).await;
+    let ovs = overrides_on(&con.sent(), "A");
+    assert_eq!(ovs.iter().map(|o| o.0).collect::<Vec<_>>(), vec![3], "{ovs:?}");
+    // and the next shake starts a stack of its own on top of nothing from before
+    shake_it(&world).await;
+    assert_eq!(overrides_on(&con.sent(), "A").iter().map(|o| o.0).collect::<Vec<_>>(), vec![10]);
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_stack_never_passes_the_pawprint_limit_and_can_be_turned_off() {
+    let (h, mut con, world) = ready("r-stack-cap").await;
+    h.tx.send(PawCmd::Cap { value: 15 }).unwrap();
+    let mut r = rule("Shake", shake(), serde_json::json!({ "type": "override", "delta": 10, "dur": 20, "wf": "SHADE" }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r.clone()) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true && s["cap"] == 15 && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    assert_eq!(overrides_on(&con.sent(), "A").iter().map(|o| o.0).collect::<Vec<_>>(), vec![10, 15, 15], "10, then held to +15 however many layers there are");
+    assert!(log_has(&h, "cut to the Pawprint limit of +15"));
+    // with stacking off for the rule, a repeat replaces
+    let id = snap(&h)["rules"][0]["id"].as_u64().unwrap() as u32;
+    r.id = id;
+    r.then = serde_json::from_value(serde_json::json!({ "type": "override", "delta": 10, "dur": 20, "wf": "SHADE", "stack": false })).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    con.sent();
+    shake_it(&world).await;
+    shake_it(&world).await;
+    assert_eq!(overrides_on(&con.sent(), "A").iter().map(|o| o.0).collect::<Vec<_>>(), vec![10, 10]);
+    // switching the rule off takes its layers away at once
+    h.tx.send(PawCmd::RuleToggle { id, on: false }).unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(con.sent().iter().any(|(n, a)| n == "cancelOverride" && a["ch"] == "A"), "handed back");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn stacking_adds_the_change_and_starts_the_time_again() {
+    let (h, mut con, world) = ready("r-stack-reset").await;
+    h.tx.send(PawCmd::Cap { value: 60 }).unwrap();
+    let mut r = rule("Shake", shake(), serde_json::json!({ "type": "override", "delta": 20, "dur": 3, "wf": "SHADE" }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true && s["cap"] == 60 && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;     // +20 for 3 s
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shake_it(&world).await;     // 2 s have gone: +40, and a whole 3 s again
+    let ovs = overrides_on(&con.sent(), "A");
+    assert_eq!(ovs.iter().map(|o| o.0).collect::<Vec<_>>(), vec![20, 40], "{ovs:?}");
+    assert_eq!(ovs[1].1, 3, "the time starts again at the full 3 s, not what was left: {ovs:?}");
+    // the whole stack runs out together: nothing is sent again part way
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    assert!(overrides_on(&con.sent(), "A").is_empty(), "no smaller total is sent as it ends");
+    assert!(snap(&h)["rules"][0]["rt"]["stack"].is_null(), "and nothing is left of the stack");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn lowering_the_limit_brings_a_running_stack_down() {
+    let (h, mut con, world) = ready("r-stack-limit").await;
+    h.tx.send(PawCmd::Cap { value: 60 }).unwrap();
+    let mut r = rule("Shake", shake(), serde_json::json!({ "type": "override", "delta": 20, "dur": 20, "wf": "SHADE" }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true && s["cap"] == 60 && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    shake_it(&world).await;
+    assert_eq!(overrides_on(&con.sent(), "A").iter().map(|o| o.0).collect::<Vec<_>>(), vec![20, 40, 60]);
+    h.tx.send(PawCmd::Cap { value: 30 }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(overrides_on(&con.sent(), "A").iter().map(|o| o.0).collect::<Vec<_>>(), vec![30], "held to the new limit at once");
+    // the limit is kept, up to 100
+    h.tx.send(PawCmd::Cap { value: 500 }).unwrap();
+    until(&h, "clamped", 2, |s| s["cap"] == 100).await;
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_change_made_on_the_page_ends_stacking_there() {
+    let (h, mut con, world) = ready("r-stack-taken").await;
+    h.tx.send(PawCmd::Cap { value: 40 }).unwrap();
+    let mut r = rule("Shake", shake(), serde_json::json!({ "type": "override", "delta": 10, "dur": 30, "wf": "SHADE" }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    assert_eq!(overrides_on(&con.sent(), "A").len(), 1);
+    // the person starts their own override on channel A: the console's state shows another waveform
+    let taken = serde_json::json!({ "t": "state", "state": {
+        "boxes": [ { "key": "box-1", "connected": true, "channels": { "A": { "base": 20 }, "B": { "base": 10 } },
+                     "overrides": { "A": { "wf": "TIDE", "delta": 25 }, "B": null } } ],
+        "session": { "status": "stopped" } } });
+    con._state.send(Arc::from(taken.to_string())).unwrap();
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    shake_it(&world).await;
+    let ovs = overrides_on(&con.sent(), "A");
+    assert_eq!(ovs.iter().map(|o| o.0).collect::<Vec<_>>(), vec![10], "a fresh stack, not +20 on top of theirs: {ovs:?}");
+    assert!(log_has(&h, "took over"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn an_edit_applies_at_once_and_keeps_what_is_running() {
+    let (h, mut con, world) = ready("r-live").await;
+    let r = rule("Follow", serde_json::json!({ "type": "shake", "thr": 40, "hold": 0 }), serde_json::json!({ "type": "follow", "min": 0, "max": 15 }));
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r.clone()) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    let id = snap(&h)["rules"][0]["id"].as_u64().unwrap() as u32;
+    world.with(A, |d| d.acc = 127);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(con.sent().iter().any(|(n, a)| n == "override" && a["delta"] == 15));
+    // the edit: a bigger top end, while the Pawprint is still being shaken. Nothing is handed back and started again.
+    let mut edited = r.clone();
+    edited.id = id;
+    edited.then = serde_json::from_value(serde_json::json!({ "type": "follow", "min": 0, "max": 22 })).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(edited.clone()) }).unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let sent = con.sent();
+    assert!(sent.iter().any(|(n, a)| n == "override" && a["delta"] == 22), "the new top end applies within a moment: {sent:?}");
+    assert!(!sent.iter().any(|(n, _)| n == "cancelOverride"), "nothing was handed back for the edit: {sent:?}");
+    // an edit does not flip the switch, which is its own command
+    h.tx.send(PawCmd::RuleToggle { id, on: false }).unwrap();
+    edited.on = true;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(edited) }).unwrap();
+    until(&h, "still off", 2, |s| s["rules"][0]["on"] == false).await;
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_permanent_change_adds_up_to_the_limit_and_can_be_made_to_add_once() {
+    let (h, mut con, world) = ready("r-perm").await;
+    h.tx.send(PawCmd::Cap { value: 25 }).unwrap();
+    let mut up = rule("Up", serde_json::json!({ "type": "press" }), serde_json::json!({ "type": "bump", "delta": 10 }));
+    up.to.ch = "A".into();
+    let mut once = rule("Once", serde_json::json!({ "type": "shake", "thr": 60, "hold": 0 }), serde_json::json!({ "type": "bump", "delta": 4, "stack": false }));
+    once.to.ch = "B".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(up) }).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(once) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with two rules", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 2)).await;
+    for _ in 0..3 {
+        press_it(&world).await;
+        shake_it(&world).await;
+    }
+    let sent = con.sent();
+    let on = |ch: &str| sent.iter().filter(|(n, a)| n == "bump" && a["ch"] == ch).filter_map(|(_, a)| a["delta"].as_i64()).collect::<Vec<_>>();
+    assert_eq!(on("A"), vec![10, 10, 5], "each press adds, held to the +25 limit: {sent:?}");
+    assert_eq!(on("B"), vec![4], "with stacking off only the first adds: {sent:?}");
+    assert!(log_has(&h, "a repeat adds nothing"));
+    let rules = snap(&h)["rules"].clone();
+    assert_eq!(rules[0]["rt"]["stack"]["total"], 25);
+    assert_eq!(rules[0]["rt"]["stack"]["layers"], 3);
+    assert_eq!(rules[1]["rt"]["stack"]["total"], 4);
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_creep_that_adds_once_does_not_start_again() {
+    let (h, mut con, world) = ready("r-creep-once").await;
+    let mut r = rule("Creep", serde_json::json!({ "type": "shake", "thr": 60, "hold": 0 }), serde_json::json!({ "type": "ramp", "delta": 2, "every": 1, "upto": 20, "stack": false }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    world.with(A, |d| d.acc = 100);
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    world.with(A, |d| d.acc = 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let first = con.sent().iter().filter(|(n, _)| n == "bump").count();
+    assert!(first >= 1, "it crept while shaken");
+    world.with(A, |d| d.acc = 100);
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    world.with(A, |d| d.acc = 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(con.sent().iter().filter(|(n, _)| n == "bump").count(), 0, "a second shake adds nothing");
+    assert!(log_has(&h, "a repeat adds nothing"));
     h.tx.send(PawCmd::Shutdown).unwrap();
 }

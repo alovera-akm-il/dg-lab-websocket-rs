@@ -9,6 +9,16 @@ use super::{
     *,
 };
 
+/// What one channel's stack comes to, to be sent as an override.
+struct Plan {
+    bx: String,
+    ch: String,
+    asked: i32,
+    sent: i32,
+    dur: u32,
+    wf: String,
+}
+
 /// One channel of one box.
 struct Lane {
     bx: String,
@@ -34,11 +44,15 @@ fn describe(a: &Action, to: &Target) -> String {
         Action::Next => format!("skip to the next item on {}", who(to)),
         Action::Prev => format!("go back one item on {}", who(to)),
         Action::Session => "start or pause the session".into(),
-        Action::Override { delta, dur, wf } => format!("change {} by {} for {dur} s ({wf})", who(to), sign(*delta)),
+        Action::Override { delta, dur, wf, stack } => {
+            format!("change {} by {} for {dur} s ({wf}){}", who(to), sign(*delta), if *stack { ", adding up when the same kind of trigger repeats" } else { "" })
+        }
         Action::Follow { min, max } => format!("add {min} to {max} to {}, following the reading, while it lasts", who(to)),
         Action::CancelOv => format!("cancel the temporary change on {}", who(to)),
-        Action::Bump { delta } => format!("change the base level of {} by {}", who(to), sign(*delta)),
-        Action::Ramp { delta, every, upto } => format!("add {delta} to the base level of {} every {every} s, up to +{upto}", who(to)),
+        Action::Bump { delta, stack } => format!("change the base level of {} by {}{}", who(to), sign(*delta), if *stack { ", adding up when the same kind of trigger repeats" } else { ", once" }),
+        Action::Ramp { delta, every, upto, stack } => {
+            format!("add {delta} to the base level of {} every {every} s, up to +{upto}{}", who(to), if *stack { "" } else { ", once" })
+        }
     }
 }
 
@@ -73,6 +87,15 @@ impl Console {
             .unwrap_or_default()
     }
 
+    /// The override running on a channel, as the console's state shows it: `None` if the state does not say, `Some(None)` if there is
+    /// none, else its waveform and change.
+    fn override_of(&self, bx: &str, ch: &str) -> Option<Option<(String, i64)>> {
+        let v: Value = serde_json::from_str(&self.state.borrow()).unwrap_or(Value::Null);
+        let b = v.pointer("/state/boxes")?.as_array()?.iter().find(|b| b["key"].as_str() == Some(bx))?;
+        let o = b.pointer(&format!("/overrides/{ch}"))?;
+        Some(if o.is_null() { None } else { Some((o["wf"].as_str().unwrap_or("").to_string(), o["delta"].as_i64().unwrap_or(0))) })
+    }
+
     fn session_running(&self) -> bool {
         let v: Value = serde_json::from_str(&self.state.borrow()).unwrap_or(Value::Null);
         v.pointer("/state/session/status").and_then(Value::as_str) == Some("running")
@@ -100,6 +123,7 @@ impl Manager {
             for (i, ch) in ["A", "B"].iter().enumerate() {
                 if base[i] == 0 {
                     self.bumped.remove(&format!("{key}/{ch}"));
+                    self.given.retain(|(_, k), _| *k != format!("{key}/{ch}"));
                 }
             }
         }
@@ -127,6 +151,9 @@ impl Manager {
                 self.slots[k].applied = false;
             }
         }
+        if !on {
+            self.cancel_stacks();
+        }
         self.armed = on;
         self.note_log(if on { "ok" } else { "dry" }, if on { "Pawprint rules switched on".into() } else { "Pawprint rules switched off: they only log what they would do".into() });
     }
@@ -144,13 +171,31 @@ impl Manager {
         }
         match self.slots.iter().position(|k| k.rule.id == rule.id && rule.id != 0) {
             Some(i) => {
-                if self.slots[i].applied && self.slots[i].rt.active {
+                // an edit applies at once, and keeps what is running where it can: the switch is its own command, so an edit never flips it
+                let old = self.slots[i].rule.clone();
+                rule.on = old.on;
+                let when_same = old.when == rule.when && old.src == rule.src;
+                let unchanged = old.then == rule.then && old.to == rule.to && old.lim.dry == rule.lim.dry;
+                let same_run = old.to == rule.to
+                    && old.lim.dry == rule.lim.dry
+                    && matches!((&old.then, &rule.then), (Action::Follow { .. }, Action::Follow { .. }) | (Action::Ramp { .. }, Action::Ramp { .. }));
+                if self.slots[i].applied && self.slots[i].rt.active && !(when_same && (unchanged || same_run)) {
                     self.end_act(i);
+                    self.slots[i].applied = false;
                 }
-                let (fired, last) = (self.slots[i].fired, self.slots[i].last);
-                self.slots[i] = Slot::new(rule.clone());
-                self.slots[i].fired = fired;
-                self.slots[i].last = last;
+                if rule.lim.dry && !old.lim.dry {
+                    self.unstack(rule.id);
+                }
+                self.slots[i].rule = rule.clone();
+                if !when_same {
+                    self.slots[i].rt.reset();
+                    self.slots[i].applied = false;
+                }
+                // a lasting rule whose condition still holds carries on under the new settings
+                if when_same && rule.on && self.slots[i].rt.active && !self.slots[i].applied && rule.then.lasts() && self.armed && !rule.lim.dry && self.console.is_some() {
+                    self.act_start(i, 1.0);
+                    self.slots[i].applied = true;
+                }
                 self.saved.rules[i] = rule;
             }
             None => {
@@ -168,6 +213,8 @@ impl Manager {
             if self.slots[i].applied && self.slots[i].rt.active {
                 self.end_act(i);
             }
+            self.unstack(id);
+            self.given.retain(|(r, _), _| *r != id);
             self.slots.remove(i);
             self.saved.rules.remove(i);
             self.save();
@@ -182,6 +229,7 @@ impl Manager {
             if !on {
                 self.slots[i].rt.reset();
                 self.slots[i].applied = false;
+                self.unstack(id);
             }
             self.slots[i].rule.on = on;
             self.saved.rules[i].on = on;
@@ -267,7 +315,9 @@ impl Manager {
         match &rule.then {
             Action::Stop => {
                 self.bumped.clear();
+                self.given.clear();
                 self.mine.clear();
+                self.stacks.clear();
                 con.send("stopAll", json!({}));
                 say(self, "stopped everything".into());
             }
@@ -285,39 +335,76 @@ impl Manager {
                 con.send(if con.session_running() { "sessionPause" } else { "sessionStart" }, json!({}));
                 say(self, "started or paused the session".into());
             }
-            Action::Override { delta, dur, wf } => {
-                let room = lanes.iter().map(|l| self.room(l)).min().unwrap_or(0);
-                let d = if *delta > 0 { (*delta).min(room) } else { *delta };
-                con.send("override", json!({ "ch": ch, "delta": d, "dur": dur, "wf": wf, "box": bx }));
+            Action::Override { delta, dur, wf, stack } => {
+                let now = Instant::now();
+                let kind = rule.trigger_kind();
+                let (mut layers, mut plans) = (1, Vec::new());
                 for l in &lanes {
+                    // only the same kind of trigger stacks: anything else replaces what is running, as the console does
+                    let live = self.stacks.get(&l.key).is_some_and(|st| st.kind == kind && st.items.iter().any(|i| i.ends > now));
+                    if !(*stack && live) {
+                        self.stacks.remove(&l.key);
+                    }
+                    let st = self.stacks.entry(l.key.clone()).or_insert_with(|| Stack { kind: kind.clone(), wf: wf.clone(), items: Vec::new(), sent: 0, sent_at: now });
+                    st.items.retain(|i| i.ends > now);
+                    // stacking adds the change and starts the time again, for the whole stack
+                    let ends = now + Duration::from_secs(*dur as u64);
+                    st.items.iter_mut().for_each(|i| i.ends = ends);
+                    st.items.push(StackItem { rule: rule.id, delta: *delta, ends });
+                    st.wf = wf.clone();
+                    layers = layers.max(st.items.len());
                     self.mine.insert(l.key.clone());
+                    plans.extend(self.plan(&l.key, now));
                 }
-                say(self, format!("{} for {dur} s on {}", if d > 0 { format!("+{d}") } else { d.to_string() }, who(&rule.to)));
-                if d != *delta {
-                    self.note_log("blocked", format!("{}: cut to the Pawprint limit of +{} (the rule asked for +{delta})", rule.name, self.saved.cap));
+                self.emit(&plans);
+                let sent = plans.last().map_or(0, |p| p.sent);
+                let cut = plans.iter().any(|p| p.asked > 0 && p.sent < p.asked);
+                let num = |d: i32| if d > 0 { format!("+{d}") } else { d.to_string() };
+                say(self, format!("{} for {dur} s on {}{}", num(*delta), who(&rule.to), if layers > 1 { format!(", stacked {layers} deep, {} now", num(sent)) } else { String::new() }));
+                if cut {
+                    self.note_log("blocked", format!("{}: cut to the Pawprint limit of +{} (the rule asked for {})", rule.name, self.saved.cap, num(*delta)));
                 }
             }
             Action::CancelOv => {
                 con.send("cancelOverride", json!({ "ch": ch, "box": bx }));
                 for l in &lanes {
                     self.mine.remove(&l.key);
+                    self.stacks.remove(&l.key);
                 }
                 say(self, "temporary change cancelled".into());
             }
-            Action::Bump { delta } => {
+            Action::Bump { delta, stack } => {
+                let mut held = 0;
                 for l in &lanes {
+                    if !*stack && self.given.contains_key(&(rule.id, l.key.clone())) {
+                        held += 1;
+                        continue;
+                    }
                     let step = if *delta > 0 { (*delta).min(self.room(l)) } else { *delta };
                     if step != 0 {
                         con.send("bump", json!({ "ch": l.ch, "delta": step, "box": l.bx }));
                         let e = self.bumped.entry(l.key.clone()).or_insert(0);
                         *e = (*e + step).max(0);
+                        let g = self.given.entry((rule.id, l.key.clone())).or_insert((0, 0));
+                        *g = (g.0 + step, g.1 + 1);
                     }
                 }
-                say(self, format!("base level {} on {}", if *delta > 0 { format!("+{delta}") } else { delta.to_string() }, who(&rule.to)));
+                let num = if *delta > 0 { format!("+{delta}") } else { delta.to_string() };
+                if held > 0 && held == lanes.len() {
+                    say(self, format!("base level of {} is already changed by this rule, so a repeat adds nothing", who(&rule.to)));
+                } else {
+                    say(self, format!("base level {num} on {}", who(&rule.to)));
+                }
             }
             Action::Follow { .. } | Action::Ramp { .. } => {
                 let now = Instant::now();
                 self.slots[k].follow_at = None;
+                if let Action::Ramp { stack: false, .. } = rule.then
+                    && lanes.iter().any(|l| self.given.contains_key(&(rule.id, l.key.clone())))
+                {
+                    self.slots[k].ramp_at = None;
+                    return say(self, "already crept up by this rule, so a repeat adds nothing".into());
+                }
                 self.slots[k].ramp_at = Some(now);
                 if matches!(rule.then, Action::Follow { .. }) {
                     self.follow_step(k, reading, now);
@@ -345,6 +432,7 @@ impl Manager {
         con.send("override", json!({ "ch": rule.to.ch, "delta": want.min(room), "dur": 1, "wf": "SHADE", "box": rule.to.bx }));
         for l in &lanes {
             self.mine.insert(l.key.clone());
+            self.stacks.remove(&l.key);
         }
     }
 
@@ -355,7 +443,7 @@ impl Manager {
         }
         match rule.then {
             Action::Follow { .. } => self.follow_step(k, reading, now),
-            Action::Ramp { delta, every, upto } if self.slots[k].ramp_at.is_some_and(|t| now.duration_since(t).as_secs() >= every as u64) => {
+            Action::Ramp { delta, every, upto, .. } if self.slots[k].ramp_at.is_some_and(|t| now.duration_since(t).as_secs() >= every as u64) => {
                 self.slots[k].ramp_at = Some(now);
                 let Some(con) = self.console.clone() else { return };
                 for l in self.lanes(&rule.to) {
@@ -363,6 +451,8 @@ impl Manager {
                     if have + delta <= upto.min(self.saved.cap) {
                         con.send("bump", json!({ "ch": l.ch, "delta": delta, "box": l.bx }));
                         self.bumped.insert(l.key.clone(), have + delta);
+                        let g = self.given.entry((rule.id, l.key.clone())).or_insert((0, 0));
+                        *g = (g.0 + delta, g.1 + 1);
                     }
                 }
             }
@@ -392,6 +482,132 @@ impl Manager {
         }
     }
 
+    // ---------- stacked temporary changes ----------
+
+    /// Works out the one override a channel's stack comes to: the total of the layers still running, held to the limit on what the
+    /// Pawprints may add, for as long as the longest layer has left. `None` if nothing is left of it.
+    fn plan(&mut self, key: &str, now: Instant) -> Option<Plan> {
+        let (bx, ch) = key.rsplit_once('/')?;
+        let room = (self.saved.cap - self.bumped.get(key).copied().unwrap_or(0)).max(0);
+        let st = self.stacks.get_mut(key)?;
+        st.items.retain(|i| i.ends > now);
+        if st.items.is_empty() {
+            self.stacks.remove(key);
+            self.mine.remove(key);
+            return None;
+        }
+        let asked: i32 = st.items.iter().map(|i| i.delta).sum();
+        let sent = if asked > 0 { asked.min(room) } else { asked }.clamp(-100, 100);
+        let left = st.items.iter().map(|i| i.ends.saturating_duration_since(now)).max().unwrap_or_default();
+        st.sent = sent;
+        st.sent_at = now;
+        Some(Plan { bx: bx.to_string(), ch: ch.to_string(), asked, sent, dur: (left.as_secs_f64().ceil() as u32).clamp(1, 600), wf: st.wf.clone() })
+    }
+
+    /// Sends the plans, as one command where a box's two channels are getting the same thing.
+    fn emit(&mut self, plans: &[Plan]) {
+        let Some(con) = self.console.clone() else { return };
+        let mut done = vec![false; plans.len()];
+        for (i, p) in plans.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            let twin = (i + 1..plans.len()).find(|&j| !done[j] && plans[j].bx == p.bx && plans[j].ch != p.ch && (plans[j].sent, plans[j].dur, &plans[j].wf) == (p.sent, p.dur, &p.wf));
+            let ch = if let Some(j) = twin {
+                done[j] = true;
+                "AB"
+            } else {
+                p.ch.as_str()
+            };
+            con.send("override", json!({ "ch": ch, "delta": p.sent, "dur": p.dur, "wf": p.wf, "box": p.bx }));
+        }
+        self.dirty = true;
+    }
+
+    /// Sends every stack again (the limit changed).
+    pub(super) fn restack(&mut self, now: Instant) {
+        let keys: Vec<String> = self.stacks.keys().cloned().collect();
+        let plans: Vec<Plan> = keys.iter().filter_map(|k| self.plan(k, now)).collect();
+        self.emit(&plans);
+    }
+
+    /// Layers that run out drop off, and the smaller total is sent. A channel the person took over, or ended, is let go.
+    pub(super) fn stacks_tick(&mut self, now: Instant) {
+        if self.stacks.is_empty() {
+            return;
+        }
+        let due: Vec<String> = self.stacks.iter().filter(|(_, st)| st.items.iter().any(|i| i.ends <= now)).map(|(k, _)| k.clone()).collect();
+        let plans: Vec<Plan> = due.iter().filter_map(|k| self.plan(k, now)).collect();
+        self.emit(&plans);
+        if now.duration_since(self.stack_check) < Duration::from_millis(500) {
+            return;
+        }
+        self.stack_check = now;
+        let Some(con) = self.console.clone() else { return };
+        let mine: Vec<(String, String, i32)> = self.stacks.iter().filter(|(_, st)| now.duration_since(st.sent_at) > Duration::from_millis(1500)).map(|(k, st)| (k.clone(), st.wf.clone(), st.sent)).collect();
+        for (key, wf, sent) in mine {
+            let Some((bx, ch)) = key.rsplit_once('/') else { continue };
+            // an override that is not the one that was sent is the person's: it wins, and stacking stops
+            let taken = match con.override_of(bx, ch) {
+                None => false,
+                Some(None) => true,
+                Some(Some((w, d))) => w != wf || d != sent as i64,
+            };
+            if taken {
+                self.stacks.remove(&key);
+                self.mine.remove(&key);
+                self.note_log("ok", format!("{key}: a change made on the page took over, so stacking stopped there"));
+            }
+        }
+    }
+
+    /// Takes a rule's layers out of every stack (it was turned off, deleted or made a dry run), sending the smaller total, or handing
+    /// the channel back if nothing is left.
+    fn unstack(&mut self, rule: u32) {
+        let now = Instant::now();
+        let keys: Vec<String> = self.stacks.iter().filter(|(_, st)| st.items.iter().any(|i| i.rule == rule)).map(|(k, _)| k.clone()).collect();
+        let mut plans = Vec::new();
+        for key in keys {
+            if let Some(st) = self.stacks.get_mut(&key) {
+                st.items.retain(|i| i.rule != rule);
+            }
+            match self.plan(&key, now) {
+                Some(p) => plans.push(p),
+                None => {
+                    if let (Some(con), Some((bx, ch))) = (self.console.clone(), key.rsplit_once('/')) {
+                        con.send("cancelOverride", json!({ "ch": ch, "box": bx }));
+                    }
+                }
+            }
+        }
+        self.emit(&plans);
+    }
+
+    /// Hands back every channel a stack is holding.
+    fn cancel_stacks(&mut self) {
+        let Some(con) = self.console.clone() else { return self.stacks.clear() };
+        for key in std::mem::take(&mut self.stacks).into_keys() {
+            if let Some((bx, ch)) = key.rsplit_once('/') {
+                con.send("cancelOverride", json!({ "ch": ch, "box": bx }));
+            }
+            self.mine.remove(&key);
+        }
+    }
+
+    /// For the page: how many layers of this rule's stack are running and what they come to.
+    pub(super) fn stack_of(&self, rule: u32) -> Value {
+        let mine: Vec<&Stack> = self.stacks.values().filter(|st| st.items.iter().any(|i| i.rule == rule)).collect();
+        if mine.is_empty() {
+            // a rule that changes the base level: what it has added so far, and in how many steps
+            let given: Vec<&(i32, u32)> = self.given.iter().filter(|((r, _), _)| *r == rule).map(|(_, g)| g).collect();
+            if given.is_empty() {
+                return Value::Null;
+            }
+            return json!({ "layers": given.iter().map(|g| g.1).max().unwrap_or(0), "total": given.iter().map(|g| g.0).max().unwrap_or(0), "permanent": true });
+        }
+        json!({ "layers": mine.iter().map(|st| st.items.len()).max().unwrap_or(0), "total": mine.iter().map(|st| st.sent).max().unwrap_or(0) })
+    }
+
     /// A Pawprint that was connected has gone. Its rules stop, and the person's choice is applied if any rule used it.
     pub(super) fn lost_link(&mut self, addr: &str) {
         let name = self.name_of(addr);
@@ -413,6 +629,7 @@ impl Manager {
         let Some(con) = self.console.clone() else { return };
         match self.saved.on_loss.as_str() {
             "keep" => {
+                self.stacks.clear();
                 for key in std::mem::take(&mut self.mine) {
                     if let Some((bx, ch)) = key.split_once('/') {
                         con.send("cancelOverride", json!({ "ch": ch, "box": bx }));
@@ -425,12 +642,16 @@ impl Manager {
                     con.send("bump", json!({ "ch": l.ch, "delta": -10, "box": l.bx }));
                 }
                 self.bumped.clear();
+                self.given.clear();
                 self.mine.clear();
+                self.stacks.clear();
                 self.note_log("lost", format!("{name} lost its link: every channel was lowered by 10"));
             }
             _ => {
                 self.bumped.clear();
+                self.given.clear();
                 self.mine.clear();
+                self.stacks.clear();
                 con.send("stopAll", json!({}));
                 self.note_log("lost", format!("{name} lost its link: everything was stopped"));
             }

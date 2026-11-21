@@ -52,7 +52,7 @@
   function ago(s) {
     if (s == null) return 'not seen yet';
     if (s < 5) return 'just now';
-    if (s < 90) return s + ' s ago';
+    if (s < 60) return 'under a minute ago';
     if (s < 5400) return Math.round(s / 60) + ' min ago';
     return Math.round(s / 3600) + ' h ago';
   }
@@ -136,7 +136,7 @@
     renderLiveHeader();
     if (window.PawRules) window.PawRules.renderSheet(list);
     if (renaming && document.activeElement && document.activeElement.id === 'pawName') return;     // never redraw under someone typing a name
-    memoized('manage', [list, forgetArmed, renaming], function () { $('#pawManage').html(manageHtml()); if (renaming) $('#pawName').trigger('focus').trigger('select'); });
+    var mh = manageHtml(); memoized('manage', [mh, forgetArmed, renaming], function () { $('#pawManage').html(mh); if (renaming) $('#pawName').trigger('focus').trigger('select'); });
   }
 
   function renderAll() {
@@ -144,7 +144,7 @@
     var ids = list.pawprints.map(function (d) { return d.id; });
     if (!sel || ids.indexOf(sel) < 0) sel = (list.pawprints.filter(up)[0] || list.pawprints[0] || {}).id || null;
     memoized('chip', [list.pawprints.map(function (d) { return [d.name, d.status, d.battery]; }), list.armed, list.rules.map(function (r) { return r.on; })], renderChip);
-    memoized('rail', [list.pawprints.map(function (d) { return [d.id, d.name, d.status, d.battery, d.rssi]; }), sel, list.armed, list.cap, list.rules.length], renderRail);
+    memoized('rail', [list.pawprints.map(rowHtml), sel, list.armed, list.cap, list.rules.length], renderRail);
     if (window.PawRules) window.PawRules.renderPanel(list);
     if (sheetOpen()) renderSheet();
     requestDraw();

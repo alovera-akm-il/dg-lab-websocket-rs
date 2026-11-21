@@ -59,6 +59,20 @@ pub enum Cond {
 }
 
 impl Cond {
+    /// The kind of trigger it is, as a short word.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Cond::Press => "press",
+            Cond::Hold { .. } => "hold",
+            Cond::Multi { .. } => "multi",
+            Cond::Shake { .. } => "shake",
+            Cond::Still { .. } => "still",
+            Cond::Posture { .. } => "posture",
+            Cond::Volt { .. } => "volt",
+            Cond::Chance { .. } => "chance",
+        }
+    }
+
     /// A condition that is an event (a press) and not a state that lasts.
     pub fn is_event(&self) -> bool {
         matches!(self, Cond::Press | Cond::Multi { .. } | Cond::Chance { .. })
@@ -87,13 +101,33 @@ pub enum Action {
     Next,
     Prev,
     Session,
-    Override { delta: i32, dur: u32, wf: String },
+    /// A temporary change. `stack`: when the same kind of trigger fires again while it still runs, the new change is added on top
+    /// and the time starts again for the whole stack, and the total is sent; a different kind of trigger replaces it.
+    Override {
+        delta: i32,
+        dur: u32,
+        wf: String,
+        #[serde(default = "yes")]
+        stack: bool,
+    },
     /// While the rule lasts, the more the reading, the more it adds (`min` just past the limit, `max` at the furthest).
     Follow { min: i32, max: i32 },
     CancelOv,
-    Bump { delta: i32 },
+    /// `stack`: a repeat adds the change again (up to the Pawprint limit); without it a repeat adds nothing once this rule's change is
+    /// in, until the channel is back at 0.
+    Bump {
+        delta: i32,
+        #[serde(default = "yes")]
+        stack: bool,
+    },
     /// A base-level step every `every` seconds while the rule lasts, up to `upto`.
-    Ramp { delta: i32, every: u32, upto: i32 },
+    Ramp {
+        delta: i32,
+        every: u32,
+        upto: i32,
+        #[serde(default = "yes")]
+        stack: bool,
+    },
 }
 
 impl Action {
@@ -151,6 +185,14 @@ fn yes() -> bool {
 }
 
 impl Rule {
+    /// What kind of trigger the rule has: the kinds of its conditions, sorted. Overrides stack only between rules of the same kind.
+    pub fn trigger_kind(&self) -> String {
+        let mut k: Vec<&str> = self.when.conds.iter().map(Cond::kind).collect();
+        k.sort_unstable();
+        k.dedup();
+        k.join("+")
+    }
+
     /// The rule with every number brought into range, or why it cannot be used. The console clamps again when it acts, but a rule
     /// that says something absurd is refused here and not saved.
     pub fn sanitize(mut self) -> Result<Rule, String> {
@@ -201,7 +243,7 @@ impl Rule {
             }
         }
         match &mut self.then {
-            Action::Override { delta, dur, wf } => {
+            Action::Override { delta, dur, wf, .. } => {
                 *delta = (*delta).clamp(-100, 100);
                 *dur = (*dur).clamp(1, 600);
                 *wf = wf.trim().to_uppercase();
@@ -213,8 +255,8 @@ impl Rule {
                 *min = (*min).clamp(0, 100);
                 *max = (*max).clamp(*min, 100);
             }
-            Action::Bump { delta } => *delta = (*delta).clamp(-30, 30),
-            Action::Ramp { delta, every, upto } => {
+            Action::Bump { delta, .. } => *delta = (*delta).clamp(-100, 100),
+            Action::Ramp { delta, every, upto, .. } => {
                 *delta = (*delta).clamp(1, 10);
                 *every = (*every).clamp(1, 600);
                 *upto = (*upto).clamp(1, 100);
@@ -595,11 +637,11 @@ mod tests {
     #[test]
     fn a_rule_is_cleaned_up_before_it_is_kept() {
         let mut r = rule(vec![Cond::Shake { thr: 200, hold: 9.0 }, posture([true, true, true], Dir::Out)]);
-        r.then = Action::Override { delta: 5000, dur: 0, wf: " tide ".into() };
+        r.then = Action::Override { delta: 5000, dur: 0, wf: " tide ".into(), stack: true };
         r.to.ch = "nonsense".into();
         let r = r.sanitize().unwrap();
         assert_eq!(r.when.conds[0], Cond::Shake { thr: 126, hold: 1.0 });
-        assert_eq!(r.then, Action::Override { delta: 100, dur: 1, wf: "TIDE".into() });
+        assert_eq!(r.then, Action::Override { delta: 100, dur: 1, wf: "TIDE".into(), stack: true });
         assert_eq!(r.to.ch, "AB");
         // no conditions, or a tilt with no axis, is refused
         assert!(rule(vec![]).sanitize().is_err());
@@ -620,7 +662,7 @@ mod tests {
         });
         let r: Rule = serde_json::from_value(j).unwrap();
         assert_eq!(r.when.conds, vec![Cond::Shake { thr: 90, hold: 0.2 }]);
-        assert_eq!(r.then, Action::Override { delta: 10, dur: 8, wf: "SHADE".into() });
+        assert_eq!(r.then, Action::Override { delta: 10, dur: 8, wf: "SHADE".into(), stack: true });
         assert!(r.on, "a rule is on unless it says otherwise");
         // the posture condition as the page writes it
         let p: Cond = serde_json::from_value(serde_json::json!({ "type": "posture", "ax": [ {"on":true,"dir":"above","lo":-19,"hi":21}, {"on":false,"dir":"out","lo":-21,"hi":19}, {"on":false,"lo":46,"hi":86} ] })).unwrap();

@@ -43,7 +43,7 @@
       else if (cmd === 'pawRename' && d) { d.name = a.name; snap(); }
       else if (cmd === 'pawAuto' && d) { d.auto = !!a.on; snap(); }
       else if (cmd === 'pawArm') { armed = !!a.on; note(armed ? 'ok' : 'dry', armed ? 'Pawprint rules switched on' : 'Pawprint rules switched off: they only log what they would do'); snap(); }
-      else if (cmd === 'pawCap') { cap = Math.max(0, Math.min(60, a.value | 0)); snap(); }
+      else if (cmd === 'pawCap') { cap = Math.max(0, Math.min(100, a.value | 0)); snap(); }
       else if (cmd === 'pawLoss') { onLoss = a.mode; snap(); }
       else if (cmd === 'pawRuleSave' && a.rule) {
         var r = JSON.parse(JSON.stringify(a.rule)), i = rules.map(function (x) { return x.id; }).indexOf(r.id);

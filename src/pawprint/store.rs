@@ -77,7 +77,7 @@ fn load_from(p: &Path) -> Saved {
             let highest = s.pawprints.iter().filter_map(|w| w.name.strip_prefix("Pawprint ").and_then(|n| n.trim().parse::<u32>().ok())).max().unwrap_or(0);
             s.next_no = s.next_no.max(highest + 1).max(1);
             s.next_rule = s.next_rule.max(s.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1).max(1);
-            s.cap = s.cap.clamp(0, 60);
+            s.cap = s.cap.clamp(0, 100);
             if !matches!(s.on_loss.as_str(), "stop" | "keep" | "lower") {
                 s.on_loss = "stop".into();
             }

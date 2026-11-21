@@ -16,6 +16,8 @@
   var boxes = [];                 // [{key, name}] from the console's state
   var waves = [{ id: 'SHADE', name: 'Shade' }, { id: 'TIDE', name: 'Tide' }, { id: 'PULSE', name: 'Pulse' }, { id: 'HEARTBEAT', name: 'Heartbeat' }, { id: 'RIPPLE', name: 'Ripple' }];
   var ed = null;                  // the rule being edited
+  var edOrig = null;              // what it was when the editor opened, for Revert
+  var liveT = null;               // the pending live save
   var drag = null;                // a limit line being dragged
   var memo = {};
   var AXN = ['X', 'Y', 'Z'];
@@ -42,6 +44,11 @@
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
   function boxName(k) { var b = boxes.filter(function (x) { return x.key === k; })[0]; return b ? b.name : k; }
   function sign(v) { return (v > 0 ? '+' : '') + v; }
+  // What a rule looks like on the page, without the numbers that tick on every message (how long ago it fired): a part of the page is
+  // only built again when something shows differently, or a click that straddles the rebuild is lost.
+  function shown(rules) {
+    return rules.map(function (r) { return $.extend({}, r, { rt: r.rt && { active: r.rt.active, fired: r.rt.fired, stack: r.rt.stack, flash: r.rt.lastAgo != null && r.rt.lastAgo < 1 } }); });
+  }
   function clockOf(at) { var d = new Date(at * 1000); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2); }
 
   // ---------- words ----------
@@ -73,11 +80,11 @@
       case 'next': return 'skip to the next item on ' + who(to);
       case 'prev': return 'go back one item on ' + who(to);
       case 'session': return 'start or pause the session';
-      case 'override': return 'change ' + who(to) + ' by ' + sign(a.delta) + ' for ' + a.dur + ' s (' + waveName(a.wf) + ')';
+      case 'override': return 'change ' + who(to) + ' by ' + sign(a.delta) + ' for ' + a.dur + ' s (' + waveName(a.wf) + ')' + (a.stack !== false ? ', adding up when the same kind of trigger repeats' : '');
       case 'follow': return 'add ' + a.min + ' to ' + a.max + ' to ' + who(to) + ', following the reading, while it lasts';
       case 'cancelov': return 'cancel the temporary change on ' + who(to);
-      case 'bump': return 'change the base level of ' + who(to) + ' by ' + sign(a.delta);
-      case 'ramp': return 'add ' + a.delta + ' to the base level of ' + who(to) + ' every ' + a.every + ' s while it lasts, up to +' + a.upto;
+      case 'bump': return 'change the base level of ' + who(to) + ' by ' + sign(a.delta) + (a.stack !== false ? ', adding up when the same kind of trigger repeats' : ', once');
+      case 'ramp': return 'add ' + a.delta + ' to the base level of ' + who(to) + ' every ' + a.every + ' s while it lasts, up to +' + a.upto + (a.stack !== false ? '' : ', once');
     }
     return '';
   }
@@ -114,7 +121,7 @@
   function renderPanel(list) {
     var $p = $('#pawPanel');
     if (!list.pawprints.length && !list.rules.length) { $p.prop('hidden', true); return; }
-    memoized('panel', [list.rules, list.armed, list.log.slice(0, 3), list.pawprints.map(function (d) { return [d.id, d.status]; }), boxes], function () {
+    memoized('panel', [shown(list.rules), list.armed, list.log.slice(0, 3), list.pawprints.map(function (d) { return [d.id, d.status]; }), boxes], function () {
       var lost = list.pawprints.some(function (d) { return d.status === 'lost'; }) ? list.log.filter(function (x) { return x.kind === 'lost'; })[0] : null;
       var on = list.rules.filter(function (r) { return r.on; }).length;
       var rows = list.rules.map(function (r) {
@@ -131,11 +138,11 @@
 
   // ---------- the sheet: rules, safety, log ----------
   function renderSheet(list) {
-    memoized('rules', [list.rules, list.pawprints.map(function (d) { return [d.id, d.name, d.status]; }), boxes], function () {
+    memoized('rules', [shown(list.rules), list.pawprints.map(function (d) { return [d.id, d.name, d.status]; }), boxes], function () {
       var rows = list.rules.map(function (r) {
         var st = stateOf(r, list), flash = r.rt && r.rt.lastAgo != null && r.rt.lastAgo < 1;
         return '<div class="paw-rule' + (r.on ? '' : ' off') + (flash ? ' fired' : '') + '" data-pr-id="' + r.id + '"><div class="form-check form-switch ps-0 m-0 pt-1"><input class="form-check-input ms-0" type="checkbox" role="switch" data-pr-toggle aria-label="Use ' + esc(r.name) + '"' + (r.on ? ' checked' : '') + '></div>' +
-          '<div style="min-width:0"><div class="paw-rule-name">' + esc(r.name) + '</div><p class="paw-rule-sent">' + esc(sentence(r)) + '</p><div class="paw-rule-meta"><span class="paw-state ' + st[1] + '">' + st[0] + '</span>' + (r.lim.dry ? '<span class="paw-state dry">dry run</span>' : '') + (r.when.conds.length > 1 ? '<span class="paw-state">' + r.when.conds.length + ' conditions, ' + (r.when.mode === 'any' ? 'any of them' : 'all of them') + '</span>' : '') + '<span class="fine">fired ' + (r.rt ? r.rt.fired : 0) + ' time' + (r.rt && r.rt.fired === 1 ? '' : 's') + '</span></div></div>' +
+          '<div style="min-width:0"><div class="paw-rule-name">' + esc(r.name) + '</div><p class="paw-rule-sent">' + esc(sentence(r)) + '</p><div class="paw-rule-meta"><span class="paw-state ' + st[1] + '">' + st[0] + '</span>' + (r.lim.dry ? '<span class="paw-state dry">dry run</span>' : '') + (r.rt && r.rt.stack ? '<span class="paw-state active">' + (r.rt.stack.permanent ? 'added ' + sign(r.rt.stack.total) + ' in ' + r.rt.stack.layers + ' step' + (r.rt.stack.layers === 1 ? '' : 's') : 'stacked ' + r.rt.stack.layers + ' deep, ' + sign(r.rt.stack.total)) + '</span>' : '') + (r.when.conds.length > 1 ? '<span class="paw-state">' + r.when.conds.length + ' conditions, ' + (r.when.mode === 'any' ? 'any of them' : 'all of them') + '</span>' : '') + '<span class="fine">fired ' + (r.rt ? r.rt.fired : 0) + ' time' + (r.rt && r.rt.fired === 1 ? '' : 's') + '</span></div></div>' +
           '<div class="paw-rule-acts"><button type="button" class="btn btn-quiet btn-sm" data-pr-try title="Run it once as a dry run: nothing is sent">Try</button><button type="button" class="btn btn-quiet btn-sm" data-pr-edit>Edit</button></div></div>';
       }).join('');
       $('#pawRules').html('<div class="paw-tools"><div class="grow"><b>Rules</b><div class="fine">Each rule watches one Pawprint for one or more conditions and does one thing. They use the console\'s own commands, so every cap and Stop still applies.</div></div><button type="button" class="btn btn-ink" data-pr-new>New rule</button></div>' +
@@ -146,7 +153,7 @@
         '<div class="form-check form-switch mt-3 d-flex align-items-center gap-2 ps-0"><input class="form-check-input ms-0" type="checkbox" role="switch" id="pawArmSw2"' + (list.armed ? ' checked' : '') + '><label for="pawArmSw2" style="font-weight:600">Pawprint rules are on</label></div>' +
         '<p class="fine" style="margin:6px 0 0">They start off every time the console starts, and a Pawprint that connects by itself never switches them on. Off means the Pawprints are only watched and rules log what they would have done.</p>' +
         '<div class="paw-fld"><label for="pawLoss">If the link to a Pawprint drops</label><select class="form-select" id="pawLoss" style="max-width:420px"><option value="stop"' + (list.onLoss === 'stop' ? ' selected' : '') + '>Stop everything</option><option value="keep"' + (list.onLoss === 'keep' ? ' selected' : '') + '>Keep going, hand back what its rules added</option><option value="lower"' + (list.onLoss === 'lower' ? ' selected' : '') + '>Lower every channel by 10</option></select><p class="fine" style="margin:6px 0 0">It applies to a Pawprint that has rules. A link counts as down after a second of silence, once the system confirms it.</p></div>' +
-        '<div class="paw-fld"><label for="pawCap">The Pawprints may add at most</label><div class="row2" style="max-width:420px"><input type="range" id="pawCap" min="0" max="40" value="' + list.cap + '"><span class="val" id="pawCapV">+' + list.cap + '</span></div><p class="fine" style="margin:6px 0 0">All their rules together, on each channel. A reduction is never limited. The max intensity and the Stop button still win.</p></div>');
+        '<div class="paw-fld"><label for="pawCap">The most a Pawprint may add to a channel</label><div class="row2" style="max-width:420px"><input type="range" id="pawCap" min="0" max="100" value="' + list.cap + '"><input type="number" class="form-control" id="pawCapN" min="0" max="100" value="' + list.cap + '" style="width:80px" aria-label="Most a Pawprint may add"></div><p class="fine" style="margin:6px 0 0">This is saved with your Pawprint settings, and it is also the range of the Change slider in a rule. It is the total for all rules and every layer of a stack, on each channel: with +20 for each shake and a limit of 40, the second shake makes +40 and a third stays at +40. A reduction is never limited. The max intensity and the Stop button still win.</p></div>');
     });
     memoized('log', list.log, function () {
       $('#pawLogPane').html('<div class="paw-head"><h2 style="font-size:17px">What the Pawprints did</h2></div><div class="paw-log mt-2">' + (list.log.length ? list.log.map(function (x) { return '<div class="k-' + x.kind + '"><time>' + clockOf(x.at) + '</time><span>' + esc(x.text) + '</span></div>'; }).join('') : '<p class="fine" style="margin:8px 0 0">Nothing yet.</p>') + '</div>');
@@ -159,16 +166,33 @@
       posture: { ax: [{ on: true, dir: 'out', lo: -19, hi: 21 }, { on: true, dir: 'out', lo: -21, hi: 19 }, { on: true, dir: 'out', lo: 46, hi: 86 }] } };
     return $.extend({ type: k }, copy(base[k]));
   }
-  var ACT_DEFAULTS = { stop: {}, pause: {}, play: {}, next: {}, prev: {}, session: {}, override: { delta: 8, dur: 6, wf: 'SHADE' }, follow: { min: 0, max: 25 }, cancelov: {}, bump: { delta: 2 }, ramp: { delta: 1, every: 2, upto: 10 } };
+  var ACT_DEFAULTS = { stop: {}, pause: {}, play: {}, next: {}, prev: {}, session: {}, override: { delta: 8, dur: 6, wf: 'SHADE', stack: true }, follow: { min: 0, max: 25 }, cancelov: {}, bump: { delta: 2, stack: true }, ramp: { delta: 1, every: 2, upto: 10, stack: true } };
 
   function openEditor(rule) {
     var list = UI.list();
     ed = rule ? copy(rule) : { id: 0, name: 'New rule', on: true, src: UI.sel() || (list.pawprints[0] || {}).id, when: { mode: 'all', span: 0, combine: 'max', conds: [cond('press')] }, then: $.extend({ type: 'override' }, ACT_DEFAULTS.override), to: { box: (boxes[0] || {}).key || 'all', ch: 'AB' }, lim: { cool: 0, max: 0, dry: true } };
     delete ed.rt;
+    edOrig = ed.id ? copy(ed) : null;
     renderEditor();
     $('#pawEditor').addClass('open').attr('aria-hidden', 'false');
   }
-  function closeEditor() { ed = null; $('#pawEditor').removeClass('open').attr('aria-hidden', 'true'); }
+  // An edit to a rule that exists is sent a moment after the last change, and the server applies it to the running rule at once.
+  function liveNote() {
+    var list = UI.list() || {};
+    if (!ed) return '';
+    if (!ed.id) return 'This is a new rule. Create it to start using it.';
+    if (!list.armed) return 'Rules are switched off, so nothing is sent. Changes are still kept.';
+    return ed.lim.dry ? 'Dry run: changes apply at once to what it logs.' : 'Live: changes apply to this rule at once.';
+  }
+  function say(t) { $('#prLive').text(t); }
+  function live() {
+    if (!ed || !ed.id) return;
+    clearTimeout(liveT);
+    say('Applying...');
+    liveT = setTimeout(function () { liveT = null; if (ed && ed.id) { saveRule(ed); say('Applied ' + clockOf(Date.now() / 1000)); } }, 250);
+  }
+  function flush() { if (liveT) { clearTimeout(liveT); liveT = null; if (ed && ed.id) saveRule(ed); } }
+  function closeEditor() { flush(); ed = null; edOrig = null; $('#pawEditor').removeClass('open').attr('aria-hidden', 'true'); }
 
   function slider(id, label, min, max, val, unit, step) {
     return '<div class="paw-fld"><label for="' + id + '">' + label + '</label><div class="row2"><input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + (step || 1) + '" value="' + val + '"><span class="val" id="' + id + 'V">' + val + (unit || '') + '</span></div></div>';
@@ -189,13 +213,19 @@
     }
     return '';
   }
+  // how far a Change slider goes: the Pawprint limit (a reduction has no limit, but the same range is plenty)
+  function reach(cur) { var c = (UI.list() || {}).cap; return Math.max(10, c == null ? 25 : c, Math.abs(cur || 0)); }
+  function stackSwitch(a, note) {
+    return '<div class="form-check form-switch d-flex align-items-center gap-2 ps-0 mt-3"><input class="form-check-input ms-0" type="checkbox" role="switch" id="pra_stack"' + (a.stack !== false ? ' checked' : '') + '><label for="pra_stack">Stack repeats</label></div><p class="fine" style="margin:6px 0 0">' + note + '</p>';
+  }
   function actFields(a) {
     var wf = '<div class="paw-fld"><label for="pra_wf">Waveform</label><select class="form-select" id="pra_wf">' + waves.map(function (w) { return '<option value="' + esc(w.id) + '"' + (a.wf === w.id ? ' selected' : '') + '>' + esc(w.name) + '</option>'; }).join('') + '</select></div>';
     switch (a.type) {
-      case 'override': return slider('pra_delta', 'Change', -30, 30, a.delta, '') + slider('pra_dur', 'For', 1, 60, a.dur, ' s') + wf;
+      case 'override': return slider('pra_delta', 'Change (up to the Pawprint limit, set in Safety)', -reach(a.delta), reach(a.delta), a.delta, '') + slider('pra_dur', 'For', 1, 60, a.dur, ' s') + wf +
+stackSwitch(a, 'When the same kind of trigger fires again while this is still running, the new change is added on top and the time starts again. A different kind of trigger replaces it. The total never passes the Pawprint limit.');
       case 'follow': return slider('pra_min', 'Extra strength just past the limit', 0, 30, a.min, '') + slider('pra_max', 'Extra strength at the furthest reading', 1, 40, a.max, '') + '<p class="fine" style="margin:6px 0 0">While the rule lasts, the console sends short temporary changes that follow the reading, and hands them back when it ends.</p>';
-      case 'bump': return slider('pra_delta', 'Change the base level by', -10, 10, a.delta, '');
-      case 'ramp': return slider('pra_delta', 'Add', 1, 5, a.delta, '') + slider('pra_every', 'every', 1, 30, a.every, ' s') + slider('pra_upto', 'up to', 1, 30, a.upto, '');
+      case 'bump': return slider('pra_delta', 'Change the base level by (up to the Pawprint limit, set in Safety)', -reach(a.delta), reach(a.delta), a.delta, '') + stackSwitch(a, 'Each repeat of the same kind of trigger adds the change again, up to the Pawprint limit. Other kinds of trigger add their own on top, and the limit is the most all of them can add to a channel. Switched off, a repeat adds nothing once this rule\'s change is in, until the channel is back at 0.');
+      case 'ramp': return slider('pra_delta', 'Add', 1, 5, a.delta, '') + slider('pra_every', 'every', 1, 30, a.every, ' s') + slider('pra_upto', 'up to', 1, Math.max(10, reach(a.upto)), a.upto, '') + stackSwitch(a, 'A repeat of the same trigger carries on creeping from where it got to, up to the limit. Switched off, it creeps only once until the channel is back at 0.');
     }
     return '';
   }
@@ -219,7 +249,9 @@
       (needBox ? '<div class="paw-grp">3. On</div><div class="paw-fld" style="margin-top:6px"><div class="row2"><select class="form-select" id="prr_box" style="width:auto" aria-label="Which box">' + boxOpts + '</select><div class="seg" id="prr_ch">' + ['A', 'B', 'AB'].map(function (c) { return '<button type="button" data-pr-ch="' + c + '" class="' + (r.to.ch === c ? 'on' : '') + '">' + (c === 'AB' ? 'Both' : c) + '</button>'; }).join('') + '</div></div></div>' : '') +
       '<div class="paw-grp">' + (needBox ? '4' : '3') + '. Limits</div>' + slider('prr_cool', 'At most once every', 0, 120, r.lim.cool, ' s', 5) + slider('prr_max', 'No more than (0 means no limit)', 0, 20, r.lim.max, ' times') +
       '<div class="form-check form-switch d-flex align-items-center gap-2 ps-0 mt-3"><input class="form-check-input ms-0" type="checkbox" role="switch" id="prr_dry"' + (r.lim.dry ? ' checked' : '') + '><label for="prr_dry">Dry run: log what it would do, send nothing</label></div></div>' +
-      '<div class="paw-drawer-foot"><button type="button" class="btn btn-ink" data-pr-save>Save rule</button><button type="button" class="btn btn-quiet" data-pr-close>Cancel</button><span style="flex:1"></span>' + (r.id ? '<button type="button" class="btn btn-quiet" style="color:var(--stop)" data-pr-del>Delete</button>' : '') + '</div>');
+      '<div class="paw-drawer-foot">' + (r.id ? '<button type="button" class="btn btn-ink" data-pr-close>Done</button><button type="button" class="btn btn-quiet" data-pr-revert title="Put it back as it was when you opened it">Revert</button><span class="fine" id="prLive" aria-live="polite" style="margin-left:6px">' + esc(liveNote()) + '</span>'
+        : '<button type="button" class="btn btn-ink" data-pr-save>Create rule</button><button type="button" class="btn btn-quiet" data-pr-close>Cancel</button><span class="fine" id="prLive" style="margin-left:6px">' + esc(liveNote()) + '</span>') +
+      '<span style="flex:1"></span>' + (r.id ? '<button type="button" class="btn btn-quiet" style="color:var(--stop)" data-pr-del>Delete</button>' : '') + '</div>');
   }
   function edUpdate() { $('#prSent').text(sentence(ed)); }
 
@@ -299,7 +331,7 @@
   $(document).on('pointerup', function () {
     if (!drag) return;
     var d = drag; drag = null;
-    if (d.moved) saveRule(d.rule);
+    if (d.moved) { saveRule(d.rule); if (ed && ed.id === d.rule.id) { clearTimeout(liveT); liveT = null; ed = payload(d.rule); renderEditor(); } }
     UI.requestDraw();
   });
 
@@ -308,32 +340,34 @@
   $(document).on('change', '#pawArmSw, #pawArmSw2', function () { UI.send('pawArm', { on: this.checked }); });
   $(document).on('change', '[data-pr-toggle]', function () { var r = ruleOf(this); if (r) UI.send('pawRuleToggle', { id: r.id, on: this.checked }); });
   $(document).on('change', '#pawLoss', function () { UI.send('pawLoss', { mode: this.value }); });
-  $(document).on('input', '#pawCap', function () { $('#pawCapV').text('+' + this.value); });
+  $(document).on('input', '#pawCap', function () { $('#pawCapN').val(this.value); });
   $(document).on('change', '#pawCap', function () { UI.send('pawCap', { value: +this.value }); });
+  $(document).on('change', '#pawCapN', function () { var v = clamp(Math.round(+this.value || 0), 0, 100); this.value = v; $('#pawCap').val(v); UI.send('pawCap', { value: v }); });
   $(document).on('click', '[data-pr-new]', function () { openEditor(null); });
   $(document).on('click', '[data-pr-edit]', function () { var r = ruleOf(this); if (r) openEditor(r); });
   $(document).on('click', '[data-pr-try]', function () { var r = ruleOf(this); if (r) UI.send('pawRuleTry', { id: r.id }); });
   $(document).on('click', '[data-pr-close]', closeEditor);
-  $(document).on('click', '[data-pr-add]', function () { ed.when.conds.push(cond('press')); renderEditor(); });
-  $(document).on('click', '[data-pr-rm]', function () { ed.when.conds.splice(+$(this).attr('data-pr-rm'), 1); renderEditor(); });
-  $(document).on('click', '[data-pr-mode]', function () { ed.when.mode = $(this).attr('data-pr-mode'); renderEditor(); });
-  $(document).on('click', '[data-pr-ch]', function () { ed.to.ch = $(this).attr('data-pr-ch'); renderEditor(); });
-  $(document).on('click', '[data-pr-then]', function () { var k = $(this).attr('data-pr-then'); ed.then = $.extend({ type: k }, copy(ACT_DEFAULTS[k])); renderEditor(); });
-  $(document).on('click', '[data-pr-save]', function () { saveRule(ed); closeEditor(); });
-  $(document).on('click', '[data-pr-del]', function () { if (ed && ed.id) UI.send('pawRuleDelete', { id: ed.id }); closeEditor(); });
+  $(document).on('click', '[data-pr-add]', function () { ed.when.conds.push(cond('press')); renderEditor(); live(); });
+  $(document).on('click', '[data-pr-rm]', function () { ed.when.conds.splice(+$(this).attr('data-pr-rm'), 1); renderEditor(); live(); });
+  $(document).on('click', '[data-pr-mode]', function () { ed.when.mode = $(this).attr('data-pr-mode'); renderEditor(); live(); });
+  $(document).on('click', '[data-pr-ch]', function () { ed.to.ch = $(this).attr('data-pr-ch'); renderEditor(); live(); });
+  $(document).on('click', '[data-pr-then]', function () { var k = $(this).attr('data-pr-then'); ed.then = $.extend({ type: k }, copy(ACT_DEFAULTS[k])); renderEditor(); live(); });
+  $(document).on('click', '[data-pr-save]', function () { saveRule(ed); ed = null; closeEditor(); });
+  $(document).on('click', '[data-pr-revert]', function () { if (!ed || !edOrig) return; clearTimeout(liveT); liveT = null; ed = copy(edOrig); saveRule(ed); renderEditor(); say('Reverted'); });
+  $(document).on('click', '[data-pr-del]', function () { var id = ed && ed.id; clearTimeout(liveT); liveT = null; if (id) UI.send('pawRuleDelete', { id: id }); closeEditor(); });
   $(document).on('click', '[data-pr-rest]', function () {
     var h = UI.hist(), i = +$(this).attr('data-pr-rest'), c = ed.when.conds[i];
     if (!h || !h.x.length) return;
     [h.x, h.y, h.z].forEach(function (a, k) { var v = a[a.length - 1]; c.ax[k].lo = Math.max(-126, v - 20); c.ax[k].hi = Math.min(126, v + 20); });
-    renderEditor();
+    renderEditor(); live();
   });
   $(document).on('change input', '#pawEditor [id]', function (ev) {
     if (!ed) return;
     var id = this.id, m;
     if (ev.type === 'input' && !(this.type === 'range' || this.type === 'number' || this.type === 'text')) return;
     if ((m = /^prc(\d+)_(.+)$/.exec(id))) {
-      if (m[2] === 'type') { ed.when.conds[+m[1]] = cond(this.value); renderEditor(); return; }
-      condField(+m[1], m[2], this); edUpdate(); return;
+      if (m[2] === 'type') { ed.when.conds[+m[1]] = cond(this.value); renderEditor(); live(); return; }
+      condField(+m[1], m[2], this); edUpdate(); live(); return;
     }
     var v = this.type === 'checkbox' ? this.checked : this.type === 'range' || this.type === 'number' ? +this.value : this.value, a = ed.then, $v = $('#' + id + 'V');
     if (id === 'prr_name') ed.name = v;
@@ -343,10 +377,10 @@
     else if (id === 'prr_span') { ed.when.span = v; $v.text(v + ' s'); }
     else if (id === 'prr_cool') { ed.lim.cool = v; $v.text(v + ' s'); }
     else if (id === 'prr_max') { ed.lim.max = v; $v.text(v + ' times'); }
-    else if (id === 'prr_dry') ed.lim.dry = v;
+    else if (id === 'prr_dry') { ed.lim.dry = v; }
     else if (id === 'pra_wf') a.wf = v;
     else if (/^pra_/.test(id)) { a[id.slice(4)] = v; $v.text(v + (({ dur: ' s', every: ' s' })[id.slice(4)] || '')); }
-    edUpdate();
+    edUpdate(); live();
   });
   // Esc closes the editor first: the page's own Esc means Stop, and Bootstrap's would close the sheet under it
   window.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ed) { closeEditor(); e.stopImmediatePropagation(); e.preventDefault(); } }, true);
