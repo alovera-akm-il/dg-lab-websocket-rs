@@ -1423,3 +1423,21 @@ fn a_battery_of_zero_is_not_a_reading() {
     s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "props": { "power": 64 } }] }));
     assert_eq!(s.state()["device"]["battery"], 64);
 }
+
+#[test]
+fn what_the_app_sends_that_nothing_uses_is_written_to_the_log_once_not_lost() {
+    let mut s = Sim::new();
+    s.attach(10, 10);
+    let base = s.e.seen.len();
+    for _ in 0..3 {
+        s.event(json!({ "t": "ev", "ev": "accessory.press", "slotId": "paw-1", "button": 1 }));
+    }
+    assert_eq!(s.e.seen.len(), base + 1, "an event this program does not know is noted once, however often it comes");
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": "paw-1", "props": { "power": 77 } }] }));
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": "paw-1", "props": { "power": 76 } }] }));
+    assert_eq!(s.e.seen.len(), base + 2, "and so is an update for a device that was never announced");
+    s.net(NetEvent::Data { client: APP.into(), data: json!({ "t": "mystery" }) });
+    assert_eq!(s.e.seen.len(), base + 3);
+    assert_eq!(s.state()["link"], "ready", "none of it disturbs the box");
+}
+

@@ -9,7 +9,7 @@
 //! turn of the wheel on the box is adopted as the new base level rather than fought.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::{Index, IndexMut},
     sync::Arc,
     time::{Duration, Instant},
@@ -575,6 +575,8 @@ pub struct Engine {
     /// A message for the page to show once, such as why a session was not loaded.
     notice: Option<Notice>,
     notice_seq: u64,
+    /// What the app has sent that this program does not use, so each kind is written to the log once, in full.
+    seen: HashSet<String>,
     /// The number the next new box takes. Never goes down, so a forgotten box's key is never reused.
     next_box_no: u32,
 
@@ -626,6 +628,7 @@ impl Engine {
             press_seq: 0,
             notice: None,
             notice_seq: 0,
+            seen: HashSet::new(),
             next_box_no: 1,
             out,
             events: events.clone(),
@@ -1291,7 +1294,7 @@ impl Engine {
         match data.get("t").and_then(Value::as_str) {
             Some("ev") => self.on_event(client, data, now),
             Some("resp") => self.on_response(client, data, now),
-            other => debug!("ignoring app message {other:?}"),
+            other => self.note_unknown("a message of kind", &format!("{other:?}"), data),
         }
     }
 
@@ -1434,6 +1437,16 @@ impl Engine {
         }
     }
 
+    /// Writes something the app sent that nothing here uses, the first time each kind is seen: a device or an event this program
+    /// does not know shows up in the log instead of vanishing.
+    fn note_unknown(&mut self, kind: &str, what: &str, payload: &Value) {
+        if self.seen.insert(format!("{kind}:{what}")) {
+            let text = payload.to_string();
+            let text: String = text.chars().take(800).collect();
+            info!("the app sent {kind} {what:?}, which this program does not use: {text}");
+        }
+    }
+
     fn on_event(&mut self, client: &str, ev: &Value, now: Instant) {
         let Some(name) = ev.get("ev").and_then(Value::as_str) else { return };
         match name {
@@ -1457,9 +1470,13 @@ impl Engine {
                 }
             }
             "slots.patch" => {
+                let mut unknown_slots: Vec<(String, Value)> = Vec::new();
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
                     for s in ev.get("slots").and_then(Value::as_array).into_iter().flatten() {
                         let Some(id) = s.get("slotId").and_then(Value::as_str) else { continue };
+                        if !c.devices.iter().any(|d| d.slot_id == id) {
+                            unknown_slots.push((id.to_string(), s.clone()));
+                        }
                         if let Some(d) = c.devices.iter_mut().find(|d| d.slot_id == id) {
                             if let Some(p) = s.get("props") {
                                 if let Some(power) = p.get("power") {
@@ -1473,6 +1490,9 @@ impl Engine {
                         }
                     }
                 }
+                for (id, patch) in unknown_slots {
+                    self.note_unknown("an update for the device", &id, &patch);
+                }
             }
             "custom.action" => {
                 // a button tapped in the app: numbered 0 to 9, with no meaning of its own
@@ -1482,7 +1502,10 @@ impl Engine {
                 }
                 return;
             }
-            _ => return,
+            other => {
+                self.note_unknown("an event", other, ev);
+                return;
+            }
         }
         self.refresh_device(now);
         self.dirty = true;
