@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Coyote console, Pawprint</title>
+  <script>
+    (function () {
+      var t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try { var u = new URLSearchParams(location.search).get('theme'); if (u === 'light' || u === 'dark') t = u; } catch (e) {}
+      var d = document.documentElement.getAttribute('data-theme'); if (d === 'light' || d === 'dark') t = d;
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../web/vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="../web/css/app.css">
+  <style>
+    /* Prototype only. The console's own markup and styles, plus what a Pawprint needs. */
+    body { padding-bottom: 150px; }
+    .pp-deck { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); }
+    .pp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pp-head h2 { font-size: 18px; margin: 0; font-weight: 650; }
+    .pp-head .grow { flex: 1 1 auto; min-width: 0; }
+    .pp-h3 { font-size: 14px; font-weight: 650; margin: 0 0 8px; }
+    .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; font-size: 14px; margin: 12px 0 0; }
+    .kv dt { color: var(--ink-2); font-weight: 500; }
+    .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
+    .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; vertical-align: -2px; }
+    .bars i { width: 4px; background: var(--line-strong); border-radius: 1px; }
+    .bars i.on { background: var(--ok); }
+    .bars.weak i.on { background: var(--caution); }
+    .led { display: inline-flex; gap: 5px; align-items: center; }
+    .led b { width: 14px; height: 14px; border-radius: 50%; background: var(--line-strong); border: 1px solid var(--line-strong); }
+    .led b.c-green { background: #34c27a; } .led b.c-red { background: #e5484d; } .led b.c-yellow { background: #e9b730; } .led b.c-white { background: #fff; } .led b.c-blue { background: #4a8cf0; }
+    .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); padding: 0 22px; }
+    .tabs button { font: inherit; font-weight: 600; font-size: 15px; padding: 14px 14px 12px; color: var(--ink-2); background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    .tabs button:hover { color: var(--ink); background: none; }
+    .tabs button.on { color: var(--ink); border-bottom-color: var(--ink); }
+    .tabs button .n { font-weight: 500; color: var(--ink-2); margin-left: 6px; font-variant-numeric: tabular-nums; }
+    .pane { padding: 20px 22px 24px; }
+    .pane[hidden] { display: none; }
+    .sig { background: var(--scope-bg); border-radius: var(--r-inset); padding: 10px 12px 8px; }
+    .sig + .sig { margin-top: 10px; }
+    .sig-top { display: flex; align-items: baseline; gap: 12px; color: var(--scope-ink); font-size: 13px; }
+    .sig-top b { color: #fff; font-weight: 600; }
+    .sig-top .val { margin-left: auto; font-variant-numeric: tabular-nums; color: #fff; }
+    .sig canvas { display: block; width: 100%; height: 86px; touch-action: none; cursor: default; }
+    .sig.s-btn canvas { height: 34px; }
+    .sig.s-x canvas, .sig.s-y canvas, .sig.s-z canvas { height: 52px; }
+    .sig.s-y, .sig.s-z { margin-top: 6px; }
+    .rule-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-left: 6px; }
+    .rule-tags span { font-size: 11.5px; padding: 0 7px; border-radius: 99px; border: 1px solid rgba(255,255,255,.25); color: var(--scope-ink); }
+    .rule-tags span.on { background: #f2a650; border-color: #f2a650; color: #201001; font-weight: 600; }
+    .live-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+    .live-tools .grow { flex: 1 1 200px; }
+    .rule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 14px; padding: 16px 0; border-top: 1px solid var(--line); align-items: start; }
+    .rule:first-of-type { border-top: 0; padding-top: 4px; }
+    .rule.off { opacity: .55; }
+    .rule.fired { animation: flash 1.1s ease-out; }
+    @keyframes flash { from { background: color-mix(in srgb, var(--caution) 28%, transparent); } to { background: transparent; } }
+    .rule-name { font-weight: 650; font-size: 16px; }
+    .rule-sent { font-size: 14.5px; margin: 2px 0 0; line-height: 1.45; }
+    .rule-sent b { font-weight: 600; }
+    .rule-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+    .state { font-size: 12px; font-weight: 650; padding: 1px 9px; border-radius: 99px; background: var(--sunk); border: 1px solid var(--line-strong); color: var(--ink-2); }
+    .state.active { background: var(--caution); border-color: var(--caution); color: #fff; }
+    :root[data-bs-theme="dark"] .state.active { color: #201001; }
+    .state.dry { border-style: dashed; }
+    .rule-acts { display: flex; gap: 6px; }
+    .empty { padding: 28px 8px; text-align: center; color: var(--ink-2); }
+    .scan { border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--sunk); padding: 6px 16px; }
+    .scan-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+    .scan-row:first-child { border-top: 0; }
+    .scan-row .grow { flex: 1 1 160px; min-width: 0; }
+    .steps-list { margin: 8px 0 0; padding-left: 22px; font-size: 14.5px; line-height: 1.55; }
+    .steps-list li { margin-bottom: 4px; }
+    .box-row { padding: 14px 0; border-top: 1px solid var(--line); }
+    .box-row:first-of-type { border-top: 0; padding-top: 4px; }
+    .box-row h4 { font-size: 15px; font-weight: 650; margin: 0 0 8px; }
+    .ch-line { display: grid; grid-template-columns: 26px 46px minmax(0, 1fr); gap: 4px 12px; align-items: center; margin-top: 8px; }
+    .ch-line .num { font-size: 30px; line-height: 1; color: var(--chan); font-variant-numeric: tabular-nums; }
+    .meter { height: 8px; border-radius: 99px; background: var(--sunk); border: 1px solid var(--line); position: relative; overflow: hidden; }
+    .meter i { position: absolute; inset: 0 auto 0 0; background: var(--chan); border-radius: 99px; }
+    .meter u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .7; }
+    .ch-sub { grid-column: 2 / -1; font-size: 12.5px; color: var(--ink-2); margin-top: -2px; min-height: 1.2em; }
+    .log { max-height: 210px; overflow: auto; font-size: 13.5px; }
+    .log div { padding: 6px 0; border-top: 1px solid var(--line); display: flex; gap: 10px; }
+    .log div:first-child { border-top: 0; }
+    .log time { color: var(--ink-2); font-variant-numeric: tabular-nums; flex: none; }
+    .log .k-dry { color: var(--ink-2); }
+    .log .k-blocked { color: var(--caution); }
+    .log .k-lost { color: var(--stop); font-weight: 600; }
+    .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100vw); background: var(--surface); border-left: 1px solid var(--line-strong); box-shadow: -20px 0 50px -24px rgba(0,0,0,.45); z-index: 1040; display: flex; flex-direction: column; transform: translateX(102%); transition: transform .22s ease; }
+    .drawer.open { transform: none; }
+    .drawer-head { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+    .drawer-head h2 { font-size: 18px; margin: 0; font-weight: 650; flex: 1; }
+    .drawer-body { padding: 4px 20px 20px; overflow: auto; flex: 1; }
+    .drawer-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+    .sentence { margin: 16px 0 6px; padding: 12px 14px; background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-inset); font-size: 15px; line-height: 1.5; }
+    .fld { margin-top: 16px; }
+    .fld > label, .fld > .lbl { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+    .fld .row2 { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .fld input[type=range] { flex: 1 1 180px; min-width: 120px; accent-color: var(--ink); }
+    .fld .form-control, .fld .form-select { max-width: 100%; }
+    .fld .val { min-width: 4.5ch; font-variant-numeric: tabular-nums; font-weight: 560; }
+    .opt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .opt { text-align: left; border: 1px solid var(--line-strong); background: var(--surface); border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.3; }
+    .opt:hover { background: var(--sunk); }
+    .opt.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+    .opt small { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+    .grp { font-size: 12.5px; font-weight: 650; color: var(--ink-2); margin: 16px 0 6px; }
+    .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.32); z-index: 1035; }
+    .scrim[hidden] { display: none; }
+    .sim { display: flex; gap: 10px 20px; align-items: center; justify-content: center; flex-wrap: wrap; }
+    .sim .grp2 { display: flex; gap: 8px; align-items: center; }
+    .sim label { font-size: 12.5px; color: var(--ink-2); }
+    .sim input[type=range] { width: 92px; accent-color: var(--ink); }
+    .sim .tagp { font-weight: 650; color: var(--ink); }
+    .btn-hold { min-width: 110px; font-weight: 650; user-select: none; touch-action: none; }
+    .btn-hold.down { background: var(--ink); color: var(--paper); }
+    .banner { padding: 11px 16px; font-weight: 560; font-size: 14px; background: var(--stop); color: #fff; text-align: center; }
+    :root[data-bs-theme="dark"] .banner { color: #1a0507; }
+    .banner[hidden] { display: none; }
+    .note-box { margin-top: 16px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line)); border-radius: var(--r-inset); font-size: 14px; background: var(--surface); }
+    .pp-link { display: flex; align-items: center; gap: 18px; }
+    .pp-link .dot { background: var(--ok); }
+    .pp-link .link-status { flex: 0 1 auto; }
+    @media (max-width: 991.98px) {
+      .pp-deck { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+      .pp-deck .rail, .pp-deck .workspace { display: contents; }
+      .tabs, .pane { padding-left: 16px; padding-right: 16px; }
+      .pp-link .link-status:nth-child(2) { display: none; }
+      .pp-deck .panel { width: 100%; }
+      #pawCard { order: 0; } #mainPanel { order: 1; } #console { order: 2; } #safety { order: 3; } #logPanel { order: 4; }
+      body { padding-bottom: 230px; }
+    }
+    @media (max-width: 520px) { .opt-grid { grid-template-columns: 1fr; } .rule { grid-template-columns: auto minmax(0,1fr); } .rule-acts { grid-column: 2; } }
+    .cond { border: 1px solid var(--line); border-radius: var(--r-inset); padding: 4px 14px 14px; background: var(--sunk); margin-top: 10px; }
+    .cond-head { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+    .cond-head .form-select { flex: 1; font-weight: 600; }
+    .cond-join { text-align: center; font-size: 12.5px; font-weight: 650; color: var(--ink-2); margin: 6px 0 -4px; }
+    .ax-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 62px 62px; gap: 8px; align-items: center; margin-top: 6px; }
+    .ax-row .form-control, .ax-row .form-select { padding: 4px 8px; font-size: 14px; }
+    .dev-list { display: grid; gap: 4px; margin-top: 12px; }
+    .dev-row { display: flex; align-items: center; gap: 10px; text-align: left; width: 100%; padding: 9px 10px; border-radius: 12px; border: 1px solid transparent; background: none; }
+    .dev-row:hover { background: var(--sunk); }
+    .dev-row.sel { background: var(--sunk); border-color: var(--line-strong); }
+    .dev-row .grow { flex: 1; min-width: 0; font-size: 14.5px; }
+    .dev-row .fine { margin: 0; }
+    .scan-row .dot { align-self: center; }
+  </style>
+</head>
+<body data-link="ready">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Hard split: top half channel A, bottom half channel B. Used for playlist rows that drive both channels. -->
+    <linearGradient id="gAB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:var(--chA)"/><stop offset=".5" style="stop-color:var(--chA)"/>
+      <stop offset=".5" style="stop-color:var(--chB)"/><stop offset="1" style="stop-color:var(--chB)"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-brand" viewBox="0 0 24 24"><path d="M2 12h3.5l2-6.5 3.5 13 3-9.5 1.8 5 1.7-2H22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L9.2 4.1A.8.8 0 0 0 8 4.8z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><rect x="5" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M19 6v12a.7.7 0 0 1-1.1.6l-8.6-6a.7.7 0 0 1 0-1.2l8.6-6A.7.7 0 0 1 19 6z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><rect x="16.6" y="5" width="2.4" height="14" rx="1.2" fill="currentColor"/><path d="M5 6v12a.7.7 0 0 0 1.1.6l8.6-6a.7.7 0 0 0 0-1.2l-8.6-6A.7.7 0 0 0 5 6z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="2.4" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></g></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.2a1.7 1.7 0 0 0-1.7-1.7H6.2a1.7 1.7 0 0 0-1.7 1.7v7.6a1.7 1.7 0 0 0 1.7 1.7h2.3"/></g></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.6L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15L12 15.8 6.5 19.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></g></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></g></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#" onclick="return false">
+      <svg class="icon icon-brand" aria-hidden="true"><use href="#i-brand"/></svg>
+      <span>Coyote console</span>
+    </a>
+    <div class="pp-link">
+      <div class="link-status" role="status"><span class="dot" aria-hidden="true"></span><span class="txt" id="stBox">2 boxes connected</span></div>
+      <div class="link-status" role="status"><span class="dot" id="stDot" aria-hidden="true"></span><span class="txt" id="stPaw">Pawprint 1 connected</span></div>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-quiet btn-icon" id="btnTheme" aria-label="Switch theme" title="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+      <button type="button" class="btn btn-stop" id="btnStopAll" title="Stop all output on every box and set every channel to 0 (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button>
+    </div>
+  </div>
+</header>
+<div class="banner" id="banner" hidden></div>
+
+<main class="deck pp-deck">
+  <aside class="rail">
+    <section class="panel rail-sec" id="pawCard"></section>
+    <section class="panel rail-sec" id="safety"></section>
+    <section class="panel rail-sec" id="console"></section>
+  </aside>
+  <div class="workspace">
+    <section class="panel" style="padding:0" id="mainPanel">
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div class="pane" id="paneLive" role="tabpanel"></div>
+      <div class="pane" id="paneRules" role="tabpanel" hidden></div>
+      <div class="pane" id="panePair" role="tabpanel" hidden></div>
+    </section>
+    <section class="panel rail-sec" id="logPanel">
+      <div class="pp-head"><h2>What the Pawprint did</h2><span class="grow"></span><button class="btn btn-quiet btn-sm" id="btnClearLog">Clear</button></div>
+      <div class="log" id="log" aria-live="polite"></div>
+    </section>
+  </div>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" aria-label="Rule" aria-hidden="true"></aside>
+
+<div class="mockbar" id="simbar">
+  <div class="sim">
+    <span class="tagp">Virtual</span><select class="form-select form-select-sm" id="vSel" style="width:auto" aria-label="Which Pawprint to drive"></select>
+    <div class="grp2"><button class="btn btn-quiet btn-hold" id="vBtn">Hold: button</button></div>
+    <div class="grp2"><label>Shake</label>
+      <button class="btn btn-quiet btn-sm" data-shake="60">gentle</button>
+      <button class="btn btn-quiet btn-sm" data-shake="100">medium</button>
+      <button class="btn btn-quiet btn-sm" data-shake="127">hard</button></div>
+    <div class="grp2"><label for="tX">Tilt X</label><input type="range" id="tX" min="-100" max="100" value="1"><label for="tY">Y</label><input type="range" id="tY" min="-100" max="100" value="-1"><label for="tZ">Z</label><input type="range" id="tZ" min="-60" max="127" value="66"></div>
+    <div class="grp2"><label for="tV">Voltage</label><input type="range" id="tV" min="0" max="255" value="80"></div>
+    <div class="grp2"><button class="btn btn-quiet btn-sm" id="vPower">Switch it off</button><button class="btn btn-quiet btn-sm" id="vDrop">Drop the link</button></div>
+  </div>
+</div>
+
+<div class="toast-zone"><div class="toast align-items-center border-0" id="toast" role="status" aria-live="polite" aria-atomic="true"><div class="d-flex"><div class="toast-body" id="toastBody"></div></div></div></div>
+
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+  var copy = function (o) { return JSON.parse(JSON.stringify(o)); };
+  // only touch the page when the markup changed, so a click is never lost to a redraw
+  function guard(sel) { var e = $(sel); return { set innerHTML(h) { if (e.__h !== h) { e.__h = h; e.innerHTML = h; } } }; }
+  var MAXI = 60;               // the console's max intensity
+  var HIST = 300;              // 30 s at 10 reports a second
+  var WAVES = ['Shade', 'Tide', 'Pulse', 'Heartbeat', 'Ripple'];
+  var now = function () { return performance.now() / 1000; };
+  var T0 = now();
+  var clock = function () { var s = Math.floor(now() - T0); return ('0' + Math.floor(s / 60)).slice(-2) + ':' + ('0' + (s % 60)).slice(-2); };
+
+  /* ---------------- the saved Pawprints (every one is called 47L120300, so each is told apart by its Bluetooth address) ---------------- */
+  function idleHist() { var h = { btn: [], acc: [], x: [], y: [], z: [], v: [] }; for (var i = 0; i < HIST; i++) { h.btn.push(0); h.acc.push(Math.random() < .2 ? 1 : 0); h.x.push(1); h.y.push(-1); h.z.push(66); h.v.push(80); } return h; }
+  function newDev(o) {
+    return Object.assign({ model: '47L120300', auto: true, status: 'off', link: false, signal: null, battery: 60, seen: 'never', power: false, btn: false, prevBtn: false, tx: 1, ty: -1, tz: 66, volt: 80, shakePeak: 0, shakeAt: 0, lights: 'yellow', lightsUntil: 0, editing: false, hist: idleHist() }, o);
+  }
+  var devs = [
+    newDev({ id: '18:24:13:02:60:87', name: 'Pawprint 1', status: 'connected', link: true, signal: -72, battery: 60, seen: 'now', power: true }),
+    newDev({ id: '18:24:13:02:5F:C1', name: 'Leg strap', status: 'off', battery: 80, seen: 'yesterday, 21:40' })
+  ];
+  var dev = devs[0];                    // the one the Live tab and the virtual controls show
+  var devOf = function (id) { return devs.filter(function (d) { return d.id === id; })[0]; };
+  var live = function (d) { return d && d.status === 'connected' && d.link; };
+  function statusText(d) {
+    if (d.status === 'connected') return d.link ? 'connected' : 'link lost';
+    return { connecting: 'connecting...', off: 'waiting for it: switch it on', seen: 'switched on, not connecting', lost: 'link lost' }[d.status] || d.status;
+  }
+
+  /* ---------------- the console it would act on ---------------- */
+  var boxes = [
+    { id: 'box-1', name: 'Box 1', A: mk(18), B: mk(14), playing: true, item: 2, of: 5, plist: 'Slow wave' },
+    { id: 'box-2', name: 'Box 2', A: mk(10), B: mk(10), playing: false, item: 1, of: 3, plist: 'Warm up' }
+  ];
+  function mk(b) { return { base: b, bumped: 0, ovs: [], follow: 0 }; }
+  var state = { armed: true, onLoss: 'stop', cap: 25, tab: 'live', session: 'stopped', scanning: false, found: null, connecting: null };
+
+  /* ---------------- rules: conditions joined by all/any, then one action ---------------- */
+  function W(c) { return { mode: 'all', span: 0, combine: 'max', conds: [c] }; }
+  function POST() { return { type: 'posture', ax: [{ on: true, dir: 'out', lo: -19, hi: 21 }, { on: true, dir: 'out', lo: -21, hi: 19 }, { on: true, dir: 'out', lo: 46, hi: 86 }] }; }
+  var uid = 8, P1 = devs[0].id;
+  var rules = [
+    { id: 1, name: 'Panic stop', on: true, src: P1, when: W({ type: 'multi', n: 3, within: 2 }), then: { type: 'stop' }, to: { box: 'all', ch: 'AB' }, lim: { cool: 0, max: 0, dry: false } },
+    { id: 2, name: 'Hard shake bump', on: true, src: P1, when: W({ type: 'shake', thr: 90, hold: 0.2 }), then: { type: 'override', delta: 10, dur: 8, wf: 'Shade' }, to: { box: 'box-1', ch: 'AB' }, lim: { cool: 20, max: 0, dry: false } },
+    { id: 3, name: 'Tilt to turn up', on: true, src: P1, when: W(POST()), then: { type: 'follow', min: 0, max: 25 }, to: { box: 'box-1', ch: 'A' }, lim: { cool: 0, max: 0, dry: false } },
+    { id: 4, name: 'Hold to creep up', on: true, src: P1, when: W({ type: 'hold', n: 2 }), then: { type: 'ramp', delta: 1, every: 2, upto: 10 }, to: { box: 'box-2', ch: 'AB' }, lim: { cool: 0, max: 0, dry: true } },
+    { id: 5, name: 'Shaken while tilted on X', on: true, src: P1, when: { mode: 'all', span: 0.5, combine: 'max', conds: [{ type: 'shake', thr: 70, hold: 0 }, (function () { var p = POST(); p.ax[1].on = false; p.ax[2].on = false; return p; })()] }, then: { type: 'override', delta: 12, dur: 6, wf: 'Tide' }, to: { box: 'box-2', ch: 'AB' }, lim: { cool: 15, max: 0, dry: false } },
+    { id: 6, name: 'Reaction test', on: false, src: P1, when: W({ type: 'reaction', min: 2, max: 5, win: 3 }), then: { type: 'override', delta: 15, dur: 5, wf: 'Pulse' }, to: { box: 'box-1', ch: 'AB' }, lim: { cool: 0, max: 0, dry: false } },
+    { id: 7, name: 'Walked away', on: false, src: P1, when: W({ type: 'still', thr: 4, secs: 60 }), then: { type: 'pause' }, to: { box: 'all', ch: 'AB' }, lim: { cool: 0, max: 0, dry: false } }
+  ];
+  function fresh(r) { r.st = { active: false, fired: 0, last: -999, flash: 0 }; r.when.conds.forEach(function (c) { c.st = {}; }); }
+  rules.forEach(fresh);
+
+  var TYPES = {
+    press: { label: 'Button pressed', pulse: true },
+    hold: { label: 'Button held', pulse: false },
+    multi: { label: 'Button pressed several times', pulse: true },
+    shake: { label: 'Shaken', pulse: false },
+    still: { label: 'Not moved for a while', pulse: false },
+    posture: { label: 'Tilted', pulse: false },
+    volt: { label: 'Voltage input out of range', pulse: false },
+    reaction: { label: 'Reaction test missed', pulse: true },
+    chance: { label: 'Button pressed, by chance', pulse: true }
+  };
+  var CHARTS = { btn: ['press', 'hold', 'multi', 'chance', 'reaction'], acc: ['shake', 'still'], x: ['posture'], y: [], z: [], v: ['volt'] };
+  var ACTS = {
+    stop: { label: 'Stop everything', g: 'Stop and go', sub: 'Every level to 0, like the Stop button', nobox: true },
+    pause: { label: 'Pause playlists', g: 'Stop and go', sub: 'Keeps the position' },
+    play: { label: 'Play playlists', g: 'Stop and go', sub: 'Resume' },
+    next: { label: 'Next item', g: 'Stop and go', sub: 'Skip ahead in the playlist' },
+    prev: { label: 'Previous item', g: 'Stop and go', sub: 'Go back one' },
+    session: { label: 'Start or pause the session', g: 'Stop and go', sub: 'The timed session' },
+    override: { label: 'Temporary change', g: 'Temporary', sub: 'Add or remove for a few seconds, then hand back' },
+    follow: { label: 'Strength follows the reading', g: 'Temporary', sub: 'While it lasts, the more the reading, the more it adds' },
+    cancelov: { label: 'Cancel the temporary change', g: 'Temporary', sub: 'Hand the channel back at once' },
+    bump: { label: 'Change the base level', g: 'Permanent', sub: 'Raise or lower it, and it stays' },
+    ramp: { label: 'Creep the base level', g: 'Permanent', sub: 'A step every few seconds while it lasts, up to a limit' },
+    lights: { label: 'Flash the Pawprint lights', g: 'On the Pawprint', sub: 'Show that the rule fired', nobox: true }
+  };
+  var AXN = ['X', 'Y', 'Z'];
+
+  /* ---------------- words ---------------- */
+  function whoText(to) {
+    var b = to.box === 'all' ? 'every box' : (boxes.filter(function (x) { return x.id === to.box; })[0] || {}).name;
+    return b + ', ' + (to.ch === 'AB' ? 'both channels' : 'channel ' + to.ch);
+  }
+  function axText(c) {
+    var on = c.ax.map(function (a, i) { return { a: a, i: i }; }).filter(function (o) { return o.a.on; });
+    if (!on.length) return 'it is tilted (no axis chosen)';
+    if (on.length === 3 && on.every(function (o) { return o.a.dir === 'out'; })) return 'it is tilted outside its resting position';
+    return 'it is tilted: ' + on.map(function (o) { return AXN[o.i] + ' ' + { out: 'outside ' + o.a.lo + ' to ' + o.a.hi, above: 'above ' + o.a.hi, below: 'below ' + o.a.lo }[o.a.dir]; }).join(', ');
+  }
+  function condText(w) {
+    switch (w.type) {
+      case 'press': return 'the button is pressed';
+      case 'hold': return 'the button is held for ' + w.n + ' s';
+      case 'multi': return 'the button is pressed ' + w.n + ' times within ' + w.within + ' s';
+      case 'shake': return 'it is shaken above ' + w.thr + (w.hold ? ' for ' + w.hold.toFixed(1) + ' s' : '');
+      case 'still': return 'it has not moved (below ' + w.thr + ') for ' + w.secs + ' s';
+      case 'posture': return axText(w);
+      case 'volt': return 'the voltage input leaves ' + w.lo + ' to ' + w.hi;
+      case 'reaction': return 'you miss the ' + w.win + ' s reaction test';
+      case 'chance': return 'the button is pressed and a ' + w.p + ' in 100 chance comes up';
+    }
+    return '';
+  }
+  function whenText(wh) {
+    var t = wh.conds.map(condText).join(wh.mode === 'all' ? ', and ' : ', or ');
+    if (wh.conds.length > 1 && wh.span) t += ', held together for at least ' + wh.span + ' s';
+    return t;
+  }
+  function thenText(a, to) {
+    switch (a.type) {
+      case 'stop': return 'stop everything';
+      case 'pause': return 'pause the playlists on ' + whoText(to);
+      case 'play': return 'play the playlists on ' + whoText(to);
+      case 'next': return 'skip to the next item on ' + whoText(to);
+      case 'prev': return 'go back one item on ' + whoText(to);
+      case 'session': return 'start or pause the session';
+      case 'override': return 'change ' + whoText(to) + ' by ' + (a.delta > 0 ? '+' : '') + a.delta + ' for ' + a.dur + ' s (' + a.wf + ')';
+      case 'follow': return 'add ' + a.min + ' to ' + a.max + ' to ' + whoText(to) + ', following the reading, while it lasts';
+      case 'cancelov': return 'cancel the temporary change on ' + whoText(to);
+      case 'bump': return 'change the base level of ' + whoText(to) + ' by ' + (a.delta > 0 ? '+' : '') + a.delta;
+      case 'ramp': return 'add ' + a.delta + ' to the base level of ' + whoText(to) + ' every ' + a.every + ' s while it lasts, up to +' + a.upto;
+      case 'lights': return 'flash the Pawprint lights';
+    }
+    return '';
+  }
+  function sentence(r) {
+    var d = devOf(r.src), from = devs.length > 1 ? 'On ' + (d ? d.name : 'a Pawprint that was forgotten') + ', w' : 'W';
+    var t = from + 'hen ' + whenText(r.when) + ', ' + thenText(r.then, r.to);
+    if (r.then.type === 'follow' && r.when.conds.length > 1) t += ' (using the ' + (r.when.combine === 'avg' ? 'average' : 'largest') + ' reading)';
+    t += '.';
+    var l = [];
+    if (r.lim.cool) l.push('At most once every ' + r.lim.cool + ' s');
+    if (r.lim.max) l.push((l.length ? 'no' : 'No') + ' more than ' + r.lim.max + ' times');
+    return t + (l.length ? ' ' + l.join(', ') + '.' : '');
+  }
+
+  /* ---------------- the log and the toast ---------------- */
+  var logRows = [];
+  function log(text, kind) { logRows.unshift({ t: clock(), text: text, k: kind || 'ok' }); logRows = logRows.slice(0, 60); drawLog(); }
+  function drawLog() {
+    guard('#log').innerHTML = logRows.length ? logRows.map(function (r) { return '<div class="k-' + r.k + '"><time>' + r.t + '</time><span>' + esc(r.text) + '</span></div>'; }).join('') : '<p class="fine" style="margin:12px 0 0">Nothing yet. Press the virtual button or shake it with the bar at the bottom.</p>';
+  }
+  var toastTimer;
+  function toast(msg) { $('#toastBody').textContent = msg; $('#toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(function () { $('#toast').classList.remove('show'); }, 3200); }
+
+  /* ---------------- the console model ---------------- */
+  function targets(to) {
+    var out = [];
+    boxes.forEach(function (b) { if (to.box === 'all' || to.box === b.id) { (to.ch === 'AB' ? ['A', 'B'] : [to.ch]).forEach(function (c) { out.push({ b: b, c: c, lane: b[c] }); }); } });
+    return out;
+  }
+  function pawAdd(lane) {
+    var ov = lane.ovs.reduce(function (s, o) { return s + o.delta; }, 0);
+    var raw = lane.bumped + ov + lane.follow;
+    return raw > state.cap ? state.cap : raw;
+  }
+  function level(lane) { return clamp(lane.base + pawAdd(lane), 0, MAXI); }
+  function stopAll() { boxes.forEach(function (b) { ['A', 'B'].forEach(function (c) { b[c].base = 0; b[c].ovs = []; b[c].bumped = 0; b[c].follow = 0; }); b.playing = false; }); }
+
+  function fire(r, kind, reading) {
+    var a = r.then, dry = r.lim.dry || !state.armed, d = devOf(r.src);
+    var say = function (txt, k) { log(r.name + ': ' + txt, k || (dry ? 'dry' : 'ok')); };
+    if (kind === 'start') {
+      var t = now();
+      if (r.lim.cool && t - r.st.last < r.lim.cool) { log(r.name + ': held back, it fired ' + Math.round(t - r.st.last) + ' s ago (limit ' + r.lim.cool + ' s)', 'blocked'); return; }
+      if (r.lim.max && r.st.fired >= r.lim.max) { log(r.name + ': held back, it has already fired ' + r.lim.max + ' times', 'blocked'); return; }
+      r.st.last = t; r.st.fired++; r.st.flash = t;
+      if (!state.armed) { say('would ' + thenText(a, r.to) + ' (rules are switched off)', 'dry'); return; }
+      if (r.lim.dry) { say('would ' + thenText(a, r.to) + ' (dry run, nothing sent)', 'dry'); return; }
+      var ts = targets(r.to);
+      switch (a.type) {
+        case 'stop': stopAll(); say('stopped everything'); break;
+        case 'pause': boxes.forEach(function (b) { if (r.to.box === 'all' || r.to.box === b.id) b.playing = false; }); say('paused ' + whoText(r.to)); break;
+        case 'play': boxes.forEach(function (b) { if (r.to.box === 'all' || r.to.box === b.id) b.playing = true; }); say('playing ' + whoText(r.to)); break;
+        case 'next': boxes.forEach(function (b) { if (r.to.box === 'all' || r.to.box === b.id) b.item = b.item % b.of + 1; }); say('next item'); break;
+        case 'prev': boxes.forEach(function (b) { if (r.to.box === 'all' || r.to.box === b.id) b.item = (b.item + b.of - 2) % b.of + 1; }); say('previous item'); break;
+        case 'session': state.session = state.session === 'running' ? 'paused' : 'running'; say('session ' + state.session); break;
+        case 'override': ts.forEach(function (x) { x.lane.ovs = [{ delta: a.delta, until: now() + a.dur, wf: a.wf, src: r.id }]; }); say((a.delta > 0 ? '+' : '') + a.delta + ' for ' + a.dur + ' s on ' + whoText(r.to)); capNote(ts); break;
+        case 'cancelov': ts.forEach(function (x) { x.lane.ovs = []; }); say('temporary change cancelled'); break;
+        case 'bump': ts.forEach(function (x) { x.lane.bumped += a.delta; }); say('base level ' + (a.delta > 0 ? '+' : '') + a.delta + ' on ' + whoText(r.to)); capNote(ts); break;
+        case 'lights': if (d) { d.lights = 'white'; d.lightsUntil = now() + 1.5; } say('flashed the lights'); break;
+        case 'follow': case 'ramp': say('started: ' + thenText(a, r.to)); break;
+      }
+    } else if (kind === 'tick') {
+      if (!state.armed || r.lim.dry) return;
+      var ts2 = targets(r.to);
+      if (a.type === 'follow') { var v = Math.round(a.min + (a.max - a.min) * reading); ts2.forEach(function (x) { x.lane.follow = v; }); }
+      if (a.type === 'ramp') {
+        if (!r.st.rampAt) r.st.rampAt = now();
+        if (now() - r.st.rampAt >= a.every) { r.st.rampAt = now(); ts2.forEach(function (x) { if (x.lane.bumped + a.delta <= a.upto) x.lane.bumped += a.delta; }); r.st.flash = now(); }
+      }
+    } else if (kind === 'end') {
+      r.st.rampAt = 0;
+      if (a.type === 'follow') { targets(r.to).forEach(function (x) { x.lane.follow = 0; }); if (state.armed && !r.lim.dry) log(r.name + ': ended, the extra strength is handed back'); }
+      if (a.type === 'ramp' && state.armed && !r.lim.dry) log(r.name + ': stopped creeping, the base level stays where it got to');
+    }
+  }
+  function capNote(ts) {
+    ts.forEach(function (x) { var raw = x.lane.bumped + x.lane.ovs.reduce(function (s, o) { return s + o.delta; }, 0); if (raw > state.cap) log(x.b.name + ' ' + x.c + ': cut to the Pawprint limit of +' + state.cap + ' (the rules asked for +' + raw + ')', 'blocked'); });
+  }
+
+  /* ---------------- evaluating conditions on every report ---------------- */
+  function evalCond(c, s, t, d) {
+    var st = c.st = c.st || {}, act = false, reading = 0, pulse = false;
+    switch (c.type) {
+      case 'press': pulse = s.rise; break;
+      case 'multi':
+        st.presses = (st.presses || []).filter(function (x) { return t - x < c.within; });
+        if (s.rise) st.presses.push(t);
+        if (st.presses.length >= c.n) { pulse = true; st.presses = []; }
+        break;
+      case 'chance': pulse = s.rise && Math.random() * 100 < c.p; break;
+      case 'hold': if (s.btn) { if (!st.heldAt) st.heldAt = t; } else st.heldAt = 0; act = s.btn && t - st.heldAt >= c.n; reading = 1; break;
+      case 'shake':
+        if (s.acc > c.thr) { if (!st.above) st.above = t; } else st.above = 0;
+        act = !!st.above && t - st.above >= (c.hold || 0);
+        reading = clamp((s.acc - c.thr) / Math.max(1, 127 - c.thr), 0, 1); break;
+      case 'still':
+        if (s.acc < c.thr) { if (!st.calm) st.calm = t; } else st.calm = 0;
+        act = !!st.calm && t - st.calm >= c.secs; reading = 1; break;
+      case 'posture':
+        var ex = 0, any = false;
+        [s.x, s.y, s.z].forEach(function (v, i) { var a = c.ax[i]; if (!a.on) return; any = true; var e = a.dir === 'out' ? Math.max(a.lo - v, v - a.hi) : a.dir === 'above' ? v - a.hi : a.lo - v; ex = Math.max(ex, e); });
+        act = any && ex > 0; reading = clamp(ex / 50, 0, 1); break;
+      case 'volt': var e2 = Math.max(c.lo - s.v, s.v - c.hi); act = e2 > 0; reading = clamp(e2 / 80, 0, 1); break;
+      case 'reaction':
+        if (!st.phase) { st.phase = 'wait'; st.until = t + c.min + Math.random() * (c.max - c.min); }
+        if (st.phase === 'wait' && t >= st.until) { st.phase = 'green'; st.until = t + c.win; d.lights = 'green'; d.lightsUntil = t + c.win; }
+        else if (st.phase === 'green') {
+          if (s.rise) { st.phase = 'wait'; st.until = t + c.min + Math.random() * (c.max - c.min); d.lights = 'yellow'; log('Reaction test: beaten, well done'); }
+          else if (t >= st.until) { pulse = true; st.phase = 'wait'; st.until = t + c.min + Math.random() * (c.max - c.min); d.lights = 'red'; d.lightsUntil = t + 1.2; }
+        }
+        break;
+    }
+    return { act: act, reading: reading, pulse: pulse };
+  }
+  // a rule is one event (a single pressed-style condition) or a state made of its conditions
+  function ruleState(r, s, t, d) {
+    var wh = r.when, es = wh.conds.map(function (c) { return evalCond(c, s, t, d); });
+    if (wh.conds.length === 1 && TYPES[wh.conds[0].type].pulse) return { event: true, pulse: es[0].pulse };
+    var flags = es.map(function (e, i) {
+      var c = wh.conds[i];
+      if (TYPES[c.type].pulse) { if (e.pulse) c.st.until = t + 1.0; return (c.st.until || 0) > t; }   // an event counts for one second beside other conditions
+      return e.act;
+    });
+    var on = wh.mode === 'all' ? flags.every(Boolean) : flags.some(Boolean);
+    if (on) { if (!r.st.holdSince) r.st.holdSince = t; } else r.st.holdSince = 0;
+    var act = on && t - r.st.holdSince >= (wh.conds.length > 1 ? wh.span || 0 : 0);
+    var rd = es.map(function (e, i) { return flags[i] ? (TYPES[wh.conds[i].type].pulse ? 1 : e.reading) : null; }).filter(function (x) { return x !== null; });
+    var reading = !rd.length ? 0 : wh.combine === 'avg' ? rd.reduce(function (p, q) { return p + q; }, 0) / rd.length : Math.max.apply(null, rd);
+    return { act: act, reading: reading };
+  }
+
+  function sample(d, t) {
+    var age = t - d.shakeAt, acc = 0;
+    if (d.shakePeak && age < 1.1) { var env = age < 0.55 ? 1 : 1 - (age - 0.55) / 0.55; acc = d.shakePeak * env * (0.88 + 0.12 * Math.sin(t * 40)); } else { d.shakePeak = 0; acc = Math.random() < 0.25 ? 1 : 0; }
+    acc = clamp(Math.round(acc + (Math.random() - 0.5) * 2), 0, 127);
+    var rise = d.btn && !d.prevBtn; d.prevBtn = d.btn;
+    var n = function (v) { return Math.round(v + (Math.random() - 0.5) * 2); };
+    return { btn: d.btn, rise: rise, acc: acc, x: n(d.tx), y: n(d.ty), z: n(d.tz), v: d.volt + Math.round((Math.random() - 0.5) * 3) };
+  }
+  function tick() {
+    var t = now();
+    devs.forEach(function (d) { if (d.lights !== 'yellow' && d.lightsUntil && t > d.lightsUntil) { d.lights = 'yellow'; d.lightsUntil = 0; } });
+    boxes.forEach(function (b) { ['A', 'B'].forEach(function (c) { b[c].ovs = b[c].ovs.filter(function (o) { return t < o.until; }); }); });
+    devs.forEach(function (d) {
+      if (!live(d)) return;
+      var s = sample(d, t), h = d.hist;
+      h.btn.push(s.btn ? 1 : 0); h.acc.push(s.acc); h.x.push(s.x); h.y.push(s.y); h.z.push(s.z); h.v.push(s.v);
+      Object.keys(h).forEach(function (k) { if (h[k].length > HIST) h[k].shift(); });
+      rules.forEach(function (r) {
+        if (r.src !== d.id) return;
+        if (!r.on) { if (r.st.active) { r.st.active = false; fire(r, 'end'); } return; }
+        var e = ruleState(r, s, t, d);
+        if (e.event) { if (e.pulse) fire(r, 'start', 1); return; }
+        if (e.act && !r.st.active) { r.st.active = true; fire(r, 'start', e.reading); }
+        else if (!e.act && r.st.active) { r.st.active = false; fire(r, 'end'); }
+        if (r.st.active) fire(r, 'tick', e.reading);
+      });
+    });
+    drawAll();
+  }
+
+  /* ---------------- the charts ---------------- */
+  var SIG = {
+    btn: { title: 'Button', min: 0, max: 1, series: [['btn', '#f2a650']], fmt: function (v) { return v ? 'pressed' : 'up'; } },
+    acc: { title: 'Movement', min: 0, max: 127, series: [['acc', '#4cc3cc']], fmt: function (v) { return v; }, note: 'overall, no direction; tops out at 127' },
+    x: { title: 'Tilt X', min: -128, max: 127, series: [['x', '#4cc3cc']], fmt: function (v) { return v; } },
+    y: { title: 'Tilt Y', min: -128, max: 127, series: [['y', '#f2a650']], fmt: function (v) { return v; } },
+    z: { title: 'Tilt Z', min: -128, max: 127, series: [['z', '#9bd18a']], fmt: function (v) { return v; } },
+    v: { title: 'Voltage input', min: 0, max: 255, series: [['v', '#c9a0ff']], fmt: function (v) { return v; }, note: 'nothing plugged in reads about 80' }
+  };
+  function handles() {
+    var hs = [];
+    rules.forEach(function (r) {
+      if (r.src !== dev.id) return;
+      r.when.conds.forEach(function (w) {
+        if (w.type === 'shake' || w.type === 'still') hs.push({ sig: 'acc', rule: r, cond: w, get: function () { return w.thr; }, set: function (v) { w.thr = clamp(Math.round(v), 1, 126); } });
+        if (w.type === 'volt') { hs.push({ sig: 'v', rule: r, cond: w, get: function () { return w.hi; }, set: function (v) { w.hi = clamp(Math.round(v), w.lo + 4, 255); } }); hs.push({ sig: 'v', rule: r, cond: w, get: function () { return w.lo; }, set: function (v) { w.lo = clamp(Math.round(v), 0, w.hi - 4); } }); }
+        if (w.type === 'posture') ['x', 'y', 'z'].forEach(function (k, i) {
+          var a = w.ax[i]; if (!a.on) return;
+          if (a.dir !== 'below') hs.push({ sig: k, rule: r, cond: w, axis: i, get: function () { return a.hi; }, set: function (v) { a.hi = clamp(Math.round(v), (a.dir === 'above' ? -126 : a.lo + 4), 126); } });
+          if (a.dir !== 'above') hs.push({ sig: k, rule: r, cond: w, axis: i, get: function () { return a.lo; }, set: function (v) { a.lo = clamp(Math.round(v), -126, (a.dir === 'below' ? 126 : a.hi - 4)); } });
+        });
+      });
+    });
+    return hs;
+  }
+  function drawSig(key) {
+    var cv = $('#cv-' + key); if (!cv) return;
+    var cfg = SIG[key], dpr = window.devicePixelRatio || 1, Wd = cv.clientWidth, H = cv.clientHeight;
+    if (cv.width !== Math.round(Wd * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(Wd * dpr); cv.height = Math.round(H * dpr); }
+    var g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, Wd, H);
+    var Y = function (v) { return H - 3 - (v - cfg.min) / (cfg.max - cfg.min) * (H - 8); };
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
+    for (var i = 1; i < 4; i++) { var gy = Math.round(H * i / 4) + .5; g.beginPath(); g.moveTo(0, gy); g.lineTo(Wd, gy); g.stroke(); }
+    var hs = handles().filter(function (h) { return h.sig === key; });
+    if (key === 'acc') hs.forEach(function (h) { var y = Y(h.get()); if (h.cond.type === 'shake') { g.fillStyle = 'rgba(242,166,80,.10)'; g.fillRect(0, 0, Wd, y); } else { g.fillStyle = 'rgba(76,195,204,.10)'; g.fillRect(0, y, Wd, H - y); } });
+    if (key === 'x' || key === 'y' || key === 'z') {
+      var ax = { x: 0, y: 1, z: 2 }[key];
+      rules.forEach(function (r) { if (r.src !== dev.id) return; r.when.conds.forEach(function (c) { if (c.type !== 'posture' || !c.ax[ax].on) return; var a = c.ax[ax], top = a.dir === 'below' ? 127 : a.hi, bot = a.dir === 'above' ? -128 : a.lo; g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(0, Y(top), Wd, Y(bot) - Y(top)); }); });
+    }
+    if (key === 'v') rules.forEach(function (r) { if (r.src !== dev.id) return; r.when.conds.forEach(function (c) { if (c.type === 'volt') { g.fillStyle = 'rgba(201,160,255,.12)'; g.fillRect(0, Y(c.hi), Wd, Y(c.lo) - Y(c.hi)); } }); });
+    cfg.series.forEach(function (sr) {
+      var d = dev.hist[sr[0]]; g.strokeStyle = sr[1]; g.lineWidth = 1.6; g.beginPath();
+      var n = d.length, x0 = Wd - (n - 1) * (Wd / (HIST - 1));
+      d.forEach(function (v, i) { var x = x0 + i * (Wd / (HIST - 1)); if (key === 'btn') { var yy = Y(v); if (!i) g.moveTo(x, yy); else { g.lineTo(x, Y(d[i - 1])); g.lineTo(x, yy); } } else { if (!i) g.moveTo(x, Y(v)); else g.lineTo(x, Y(v)); } });
+      g.stroke();
+    });
+    hs.forEach(function (h) {
+      var y = Math.round(Y(h.get())) + .5, col = (key === 'x' || key === 'y' || key === 'z') ? SIG[key].series[0][1] : '#f2a650';
+      g.strokeStyle = col; g.lineWidth = 1.2; g.setLineDash([5, 4]); g.globalAlpha = h.rule.on ? 1 : .45;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(Wd, y); g.stroke(); g.setLineDash([]);
+      g.fillStyle = col; g.fillRect(Wd - 14, y - 5, 10, 10); g.globalAlpha = 1;
+    });
+    if (!live(dev)) { g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(0, 0, Wd, H); g.fillStyle = '#fff'; g.font = '13px sans-serif'; g.fillText(dev.status === 'lost' || (dev.status === 'connected') ? 'No reports: link lost' : 'Not connected', 12, H / 2 + 4); }
+    var vals = $('#val-' + key); if (vals) vals.textContent = cfg.fmt(last(cfg.series[0][0]));
+    var tags = $('#tags-' + key);
+    if (tags) tags.innerHTML = rules.filter(function (r) { return r.src === dev.id && r.when.conds.some(function (c) { return CHARTS[key].indexOf(c.type) >= 0; }); }).map(function (r) { return '<span class="' + (r.st.active ? 'on' : '') + '">' + esc(r.name) + '</span>'; }).join('');
+  }
+  function last(k) { var d = dev.hist[k]; return d.length ? d[d.length - 1] : 0; }
+  function drawCharts() { Object.keys(SIG).forEach(drawSig); }
+
+  var drag = null;
+  function pickHandle(cv, key, ev) {
+    var rc = cv.getBoundingClientRect(), y = ev.clientY - rc.top, cfg = SIG[key], H = rc.height, best = null, bd = 9;
+    handles().filter(function (h) { return h.sig === key; }).forEach(function (h) { var hy = H - 3 - (h.get() - cfg.min) / (cfg.max - cfg.min) * (H - 8); if (Math.abs(hy - y) < bd) { bd = Math.abs(hy - y); best = h; } });
+    return best;
+  }
+  document.addEventListener('pointerdown', function (ev) {
+    var cv = ev.target.closest && ev.target.closest('.sig canvas'); if (!cv) return;
+    var key = cv.id.slice(3), h = pickHandle(cv, key, ev); if (!h) return;
+    drag = { cv: cv, key: key, h: h }; cv.setPointerCapture(ev.pointerId); ev.preventDefault();
+  });
+  document.addEventListener('pointermove', function (ev) {
+    var cv = ev.target.closest && ev.target.closest('.sig canvas');
+    if (!drag) { if (cv) cv.style.cursor = pickHandle(cv, cv.id.slice(3), ev) ? 'ns-resize' : 'default'; return; }
+    var rc = drag.cv.getBoundingClientRect(), cfg = SIG[drag.key], f = 1 - (ev.clientY - rc.top - 3) / (rc.height - 8);
+    drag.h.set(cfg.min + clamp(f, 0, 1) * (cfg.max - cfg.min)); drawSig(drag.key); drawRules();
+  });
+  document.addEventListener('pointerup', function () { if (drag) { log('Limit changed on the chart. ' + sentence(drag.h.rule), 'dry'); drag = null; } });
+
+  /* ---------------- panels ---------------- */
+  function bars(dbm) { var n = dbm > -70 ? 4 : dbm > -78 ? 3 : dbm > -86 ? 2 : 1; return '<span class="bars' + (n < 3 ? ' weak' : '') + '" aria-label="signal ' + n + ' of 4">' + [1, 2, 3, 4].map(function (i) { return '<i class="' + (i <= n ? 'on' : '') + '" style="height:' + (4 + i * 3) + 'px"></i>'; }).join('') + '</span>'; }
+  function dotColor(d) { return live(d) ? 'var(--ok)' : d.status === 'connecting' || d.status === 'seen' ? 'var(--caution)' : d.status === 'connected' || d.status === 'lost' ? 'var(--stop)' : 'var(--line-strong)'; }
+  function drawPawCard() {
+    var c = guard('#pawCard');
+    var rows = devs.map(function (d, i) {
+      return '<button class="dev-row' + (d === dev ? ' sel' : '') + '" data-sel="' + i + '"><span class="dot" style="background:' + dotColor(d) + '"></span><span class="grow"><b>' + esc(d.name) + '</b><span class="fine d-block">' + statusText(d) + (live(d) ? ', battery ' + d.battery + '%' : '') + '</span></span>' + (live(d) ? bars(d.signal) : '') + '</button>';
+    }).join('');
+    var detail = '';
+    if (live(dev)) detail = '<dl class="kv"><dt>Device</dt><dd>' + dev.model + ', ' + dev.id.slice(-8) + '</dd><dt>Link</dt><dd>' + bars(dev.signal) + ' 600 reports, 0 missed</dd><dt>Lights</dt><dd><span class="led"><b class="c-' + dev.lights + '"></b><b class="c-' + dev.lights + '"></b><b class="c-' + dev.lights + '"></b></span> <span class="fine">' + ({ yellow: 'idle', green: 'react now', red: 'missed', white: 'rule fired' }[dev.lights]) + '</span></dd></dl>';
+    c.innerHTML = '<div class="pp-head"><h2>Pawprints</h2><span class="grow"></span><span class="fine">' + devs.filter(live).length + ' of ' + devs.length + ' connected</span></div><div class="dev-list">' + (rows || '<p class="fine" style="margin:10px 0 0">None saved yet.</p>') + '</div>' + detail + '<div class="d-flex gap-2 mt-3 flex-wrap"><button class="btn btn-quiet btn-sm" data-go="pair">Manage and pair</button></div>';
+  }
+  function drawSafety() {
+    $('#safety').innerHTML = '<div class="pp-head"><h2>Safety</h2></div>' +
+      '<div class="form-check form-switch mt-3 d-flex align-items-center gap-2 ps-0"><input class="form-check-input ms-0" type="checkbox" role="switch" id="swArm" ' + (state.armed ? 'checked' : '') + '><label for="swArm" style="font-weight:600">Pawprint rules are on</label></div>' +
+      '<p class="fine" style="margin:6px 0 0">They start off every time the console starts, and a Pawprint that connects by itself never switches them on. Off means the Pawprints are only watched and rules log what they would have done.</p>' +
+      '<div class="fld"><label for="selLoss">If the link to a Pawprint drops</label><select class="form-select" id="selLoss"><option value="stop"' + (state.onLoss === 'stop' ? ' selected' : '') + '>Stop everything</option><option value="keep"' + (state.onLoss === 'keep' ? ' selected' : '') + '>Keep going, hand back the Pawprint\'s extra</option><option value="lower"' + (state.onLoss === 'lower' ? ' selected' : '') + '>Lower every channel by 10</option></select><p class="fine" style="margin:6px 0 0">No report for 1 s counts as a drop. The console confirms it is down before acting. It applies to a Pawprint that has rules.</p></div>' +
+      '<div class="fld"><label for="rngCap">The Pawprints may add at most</label><div class="row2"><input type="range" id="rngCap" min="0" max="40" value="' + state.cap + '"><span class="val" id="capVal">+' + state.cap + '</span></div><p class="fine" style="margin:6px 0 0">All their rules together, on each channel. The max intensity of ' + MAXI + ' and the Stop button still win.</p></div>';
+  }
+  function drawConsole() {
+    guard('#console').innerHTML = '<div class="pp-head"><h2>On the console</h2><span class="grow"></span><span class="fine">session ' + state.session + '</span></div>' + boxes.map(function (b) {
+      return '<div class="box-row"><h4>' + esc(b.name) + ' <span class="tag">' + (b.playing ? 'playing' : 'paused') + '</span></h4><div class="fine" style="margin:-4px 0 4px">' + esc(b.plist) + ', item ' + b.item + ' of ' + b.of + '</div>' +
+        ['A', 'B'].map(function (c) {
+          var l = b[c], add = pawAdd(l), lv = level(l), ov = l.ovs[0];
+          var sub = (add ? 'base ' + l.base + ', Pawprint ' + (add > 0 ? '+' : '') + add : 'base ' + l.base) + (ov ? ', ' + Math.max(0, Math.ceil(ov.until - now())) + ' s left (' + ov.wf + ')' : '') + (l.follow ? ', following' : '');
+          return '<div class="ch-line" data-ch="' + c + '"><span class="chan-badge">' + c + '</span><span class="num">' + lv + '</span><div class="meter"><i style="width:' + (lv / MAXI * 100) + '%"></i><u style="left:' + (clamp(l.base, 0, MAXI) / MAXI * 100) + '%"></u></div><div class="ch-sub">' + sub + '</div></div>';
+        }).join('') + '</div>';
+    }).join('');
+  }
+  function drawLive() {
+    var el = $('#paneLive');
+    if (!el.dataset.built) {
+      el.dataset.built = '1';
+      el.innerHTML = '<div class="live-tools"><div class="grow"><b>Live from <select class="form-select d-inline-block" style="width:auto;font-weight:600" id="liveSel" aria-label="Which Pawprint"></select></b><div class="fine">Ten reports a second. Drag a dashed line to change a limit; the rules that use it follow.</div></div><button class="btn btn-quiet btn-sm" id="btnRest">Set the resting position</button><button class="btn btn-quiet btn-sm" id="btnNewRule">New rule</button></div>' +
+        ['btn', 'acc', 'x', 'y', 'z', 'v'].map(function (k) { return '<div class="sig s-' + k + '"><div class="sig-top"><b>' + SIG[k].title + '</b><span class="rule-tags" id="tags-' + k + '"></span>' + (SIG[k].note ? '<span style="font-size:12px;opacity:.7">' + SIG[k].note + '</span>' : '') + '<span class="val" id="val-' + k + '"></span></div><canvas id="cv-' + k + '" aria-label="' + SIG[k].title + ' over the last 30 seconds"></canvas></div>'; }).join('') +
+        '<div id="restMsg" class="note-box" hidden></div>';
+    }
+    var sel = $('#liveSel'), opts = devs.map(function (d, i) { return '<option value="' + i + '"' + (d === dev ? ' selected' : '') + '>' + esc(d.name) + (live(d) ? '' : ' (not connected)') + '</option>'; }).join('');
+    if (sel.__h !== opts) { sel.__h = opts; sel.innerHTML = opts; }
+  }
+  function drawRules() {
+    var el = guard('#paneRules');
+    el.innerHTML = '<div class="live-tools"><div class="grow"><b>Rules</b><div class="fine">Each rule watches one Pawprint for one or more conditions and does one thing. They use the console\'s own commands, so every cap and Stop still applies.</div></div><button class="btn btn-ink" id="btnNewRule2">New rule</button></div>' +
+      (rules.length ? rules.map(function (r) {
+        var flash = r.st.flash && now() - r.st.flash < 1.0, d = devOf(r.src), missing = !d;
+        return '<div class="rule' + (r.on ? '' : ' off') + (flash ? ' fired' : '') + '" data-id="' + r.id + '"><div class="form-check form-switch ps-0 m-0 pt-1"><input class="form-check-input ms-0" type="checkbox" role="switch" data-act="toggle" aria-label="Use ' + esc(r.name) + '" ' + (r.on ? 'checked' : '') + '></div><div style="min-width:0"><div class="rule-name">' + esc(r.name) + '</div><p class="rule-sent">' + esc(sentence(r)) + '</p><div class="rule-meta"><span class="state' + (r.st.active ? ' active' : '') + '">' + (missing ? 'Pawprint forgotten' : !live(d) && r.on ? 'waiting for ' + esc(d.name) : r.st.active ? 'active now' : r.on ? 'waiting' : 'off') + '</span>' + (r.lim.dry ? '<span class="state dry">dry run</span>' : '') + (r.when.conds.length > 1 ? '<span class="state">' + r.when.conds.length + ' conditions, ' + (r.when.mode === 'all' ? 'all of them' : 'any of them') + '</span>' : '') + '<span class="fine">fired ' + r.st.fired + ' time' + (r.st.fired === 1 ? '' : 's') + '</span></div></div><div class="rule-acts"><button class="btn btn-quiet btn-sm" data-act="test" title="Run it once as a dry run: nothing is sent">Try</button><button class="btn btn-quiet btn-sm" data-act="edit">Edit</button></div></div>';
+      }).join('') : '<div class="empty"><b>No rules yet.</b><br>Make one to turn a press, a shake or a tilt into something on the console.</div>');
+    $('#tabs [data-tab="rules"] .n').textContent = rules.filter(function (r) { return r.on; }).length;
+  }
+  function drawPair() {
+    var el = guard('#panePair');
+    var saved = devs.map(function (d, i) {
+      var st = statusText(d), act = live(d) ? '<button class="btn btn-quiet btn-sm" data-act="disc" data-i="' + i + '">Disconnect</button>' : (d.status === 'connecting' ? '' : '<button class="btn btn-ink btn-sm" data-act="connNow" data-i="' + i + '">Connect now</button>');
+      var name = d.editing ? '<div class="d-flex gap-2"><input class="form-control" style="max-width:220px" id="rn-' + i + '" value="' + esc(d.name) + '" aria-label="Name"><button class="btn btn-ink btn-sm" data-act="saveName" data-i="' + i + '">Save</button></div>' : '<b>' + esc(d.name) + '</b> <span class="tag">' + d.model + '</span>';
+      return '<div class="scan-row"><span class="dot" style="background:' + dotColor(d) + '"></span><div class="grow">' + name + '<div class="fine">' + st + (live(d) ? ', ' + d.signal + ' dBm, battery ' + d.battery + '%' : ', last seen ' + d.seen) + '. Address ' + d.id + '</div></div>' +
+        '<div class="form-check form-switch ps-0 m-0 d-flex align-items-center gap-2"><input class="form-check-input ms-0" type="checkbox" role="switch" id="au-' + i + '" data-auto="' + i + '" ' + (d.auto ? 'checked' : '') + '><label for="au-' + i + '" class="fine" style="margin:0;white-space:nowrap">Connect by itself</label></div>' + act +
+        '<button class="btn btn-quiet btn-sm" data-act="rename" data-i="' + i + '">Rename</button><button class="btn btn-quiet btn-sm" data-act="forget" data-i="' + i + '">Forget</button></div>';
+    }).join('');
+    var foundRows = '';
+    if (state.scanning || state.found) {
+      foundRows = '<div class="scan mt-2">' + (state.found || []).map(function (f, i) {
+        return '<div class="scan-row"><div class="grow"><b>47L120300</b> <span class="tag">new</span><div class="fine">' + bars(f.rssi) + ' &nbsp;' + f.rssi + ' dBm, address ' + f.addr + (f.rssi < -85 ? '. Weak: move it closer or it may drop.' : '. Lights alternating, ready.') + '</div></div>' + (state.connecting === f.addr ? '<span class="fine">Connecting...</span>' : '<button class="btn btn-ink btn-sm" data-act="pairNew" data-i="' + i + '">Pair and save</button>') + '</div>';
+      }).join('') + (state.scanning ? '<div class="scan-row"><span class="fine">Looking...</span></div>' : '') + '</div>';
+    }
+    el.innerHTML = '<div class="pp-head"><h2 style="font-size:17px">Saved Pawprints</h2><span class="grow"></span><span class="fine">Watching for them in the background</span></div>' +
+      '<p class="fine" style="margin:6px 0 10px">Every Pawprint is called 47L120300, so each is saved by its Bluetooth address and given your own name. A saved one connects by itself when it switches on, and the rules for it start from then (if rules are on).</p>' +
+      '<div class="scan">' + (saved || '<div class="scan-row"><span class="fine">None yet.</span></div>') + '</div>' +
+      '<div class="note-box">If a saved Pawprint does not connect within about 10 seconds of switching on, hold its button until the three lights alternate white and blue. A Pawprint talks to one program at a time, so disconnect it in the DG-LAB app first.</div>' +
+      '<div class="pp-head" style="margin-top:26px"><h2 style="font-size:17px">Add another Pawprint</h2></div>' +
+      '<ol class="steps-list"><li>Switch it on and <b>hold its button</b> until the three lights alternate white and blue.</li><li>Keep it in the same room as this computer. A wall costs a lot of signal.</li><li>Look for Pawprints, then choose Pair and save.</li></ol>' +
+      '<div class="d-flex gap-2 my-3 align-items-center"><button class="btn btn-ink" data-act="scan">' + (state.scanning ? 'Looking...' : 'Look for Pawprints') + '</button><span class="fine">Bluetooth adapter hci0 is on.</span></div>' + foundRows;
+  }
+  function drawTabs() {
+    $('#tabs').innerHTML = [['live', 'Live data'], ['rules', 'Rules'], ['pair', 'Pawprints']].map(function (t) { return '<button role="tab" data-tab="' + t[0] + '" class="' + (state.tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'rules' ? '<span class="n"></span>' : '') + '</button>'; }).join('');
+    ['live', 'rules', 'pair'].forEach(function (k) { $('#pane' + k.charAt(0).toUpperCase() + k.slice(1)).hidden = state.tab !== k; });
+  }
+  var lastPanel = 0, banners = {};
+  function drawAll() {
+    drawCharts();
+    var t = now();
+    if (t - lastPanel > 0.25) { lastPanel = t; drawConsole(); drawPawCard(); drawLive(); drawPair(); simSync(); if (state.tab === 'rules' && !$('#drawer').classList.contains('open')) drawRules(); stBar(); }
+  }
+  function stBar() {
+    var n = devs.filter(live).length, lost = devs.filter(function (d) { return d.status === 'connected' && !d.link; });
+    $('#stPaw').textContent = lost.length ? lost[0].name + ' lost' : n ? (n === 1 ? devs.filter(live)[0].name + ' connected' : n + ' Pawprints connected') : (devs.length ? 'Waiting for ' + devs[0].name : 'No Pawprint');
+    $('#stDot').style.background = lost.length ? 'var(--stop)' : n ? 'var(--ok)' : 'var(--ink-2)';
+  }
+  function simSync() {
+    var sel = $('#vSel'), opts = devs.map(function (d, i) { return '<option value="' + i + '"' + (d === dev ? ' selected' : '') + '>' + esc(d.name) + '</option>'; }).join('');
+    if (sel.__h !== opts) { sel.__h = opts; sel.innerHTML = opts; }
+    $('#vPower').textContent = dev.power ? 'Switch it off' : 'Switch it on';
+    $('#vDrop').textContent = dev.link || dev.status !== 'connected' ? 'Drop the link' : 'Bring it back';
+    $('#vDrop').disabled = dev.status !== 'connected';
+  }
+
+  /* ---------------- links: dropping, switching on and off, connecting by itself ---------------- */
+  function usesRules(d) { return rules.some(function (r) { return r.on && r.src === d.id; }); }
+  function showBanner() {
+    var lost = devs.filter(function (d) { return banners[d.id]; });
+    $('#banner').hidden = !lost.length;
+    if (lost.length) $('#banner').textContent = banners[lost[0].id];
+  }
+  function loseLink(d, why) {
+    d.link = false; d.btn = false; d.status = why === 'off' ? 'off' : 'connected';
+    d.seen = 'just now';
+    rules.forEach(function (r) { if (r.src === d.id && r.st.active) { r.st.active = false; } });
+    if (!usesRules(d)) { log(d.name + ' ' + (why === 'off' ? 'switched off' : 'lost its link') + '. No rule uses it, so nothing changed on the console.', 'lost'); drawPawCard(); stBar(); return; }
+    var what;
+    if (state.onLoss === 'stop') { stopAll(); what = 'Everything was stopped, as you chose.'; }
+    else if (state.onLoss === 'lower') { boxes.forEach(function (b) { ['A', 'B'].forEach(function (c) { b[c].ovs = []; b[c].follow = 0; b[c].base = Math.max(0, b[c].base - 10); }); }); what = 'Every channel was lowered by 10.'; }
+    else { boxes.forEach(function (b) { ['A', 'B'].forEach(function (c) { b[c].ovs = []; b[c].follow = 0; }); }); what = 'Levels stay as they are and its extra strength was handed back.'; }
+    banners[d.id] = d.name + (why === 'off' ? ' was switched off or went out of range. ' : ' lost its link. ') + what + ' Its rules are paused until it is back.';
+    log(d.name + ' ' + (why === 'off' ? 'went away' : 'lost its link') + ' (no report for 1 s, confirmed down). ' + what, 'lost');
+    showBanner(); drawPawCard(); stBar();
+  }
+  function restoreLink(d, how) {
+    d.link = true; d.status = 'connected'; d.seen = 'now'; delete banners[d.id]; showBanner();
+    log(d.name + ' ' + (how || 'is back') + '; its rules run again' + (state.armed ? '' : ' (rules are off, so they only log)'), 'ok'); drawPawCard(); stBar();
+  }
+  function powerOn(d) {
+    d.power = true;
+    if (d.status === 'connected') { if (!d.link) restoreLink(d, 'switched on again'); return; }
+    if (!d.auto) { d.status = 'seen'; log(d.name + ' switched on. Not connecting, because "Connect by itself" is off for it.', 'dry'); return; }
+    log(d.name + ' switched on: found it, connecting', 'ok');
+    d.status = 'connecting';
+    setTimeout(function () {
+      if (!d.power) return;
+      d.status = 'connected'; d.link = true; d.seen = 'now'; d.signal = d.signal || -74; delete banners[d.id]; showBanner();
+      log(d.name + ' connected by itself (' + d.model + ', battery ' + d.battery + '%)'); toast(d.name + ' switched on and connected');
+    }, 1500);
+  }
+  function powerOff(d) {
+    d.power = false;
+    if (live(d)) loseLink(d, 'off'); else if (d.status !== 'connected') { d.status = 'off'; }
+  }
+
+  /* ---------------- the rule editor ---------------- */
+  var ed = null;
+  function newCond(k) {
+    var base = { press: {}, hold: { n: 2 }, multi: { n: 3, within: 2 }, shake: { thr: 90, hold: 0.2 }, still: { thr: 4, secs: 60 }, volt: { lo: 60, hi: 100 }, reaction: { min: 2, max: 5, win: 3 }, chance: { p: 30 } };
+    var c = k === 'posture' ? POST() : Object.assign({ type: k }, copy(base[k])); c.st = {}; return c;
+  }
+  function openEditor(r) {
+    ed = copy(r || { id: ++uid, name: 'New rule', on: true, src: dev.id, when: W(newCond('press')), then: { type: 'override', delta: 8, dur: 6, wf: 'Shade' }, to: { box: 'box-1', ch: 'AB' }, lim: { cool: 0, max: 0, dry: true } });
+    ed._new = !r; ed._orig = r || null;
+    renderEditor(); $('#drawer').classList.add('open'); $('#drawer').setAttribute('aria-hidden', 'false'); $('#scrim').hidden = false;
+  }
+  function closeEditor() { ed = null; $('#drawer').classList.remove('open'); $('#drawer').setAttribute('aria-hidden', 'true'); $('#scrim').hidden = true; drawRules(); }
+  function slider(id, label, min, max, val, unit, step) { return '<div class="fld"><label for="' + id + '">' + label + '</label><div class="row2"><input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + (step || 1) + '" value="' + val + '"><span class="val" id="' + id + 'V">' + val + (unit || '') + '</span></div></div>'; }
+  function condFields(c, i) {
+    var p = 'c' + i + '_';
+    switch (c.type) {
+      case 'hold': return slider(p + 'n', 'Hold for', 1, 10, c.n, ' s');
+      case 'multi': return slider(p + 'n', 'Presses', 2, 6, c.n, '') + slider(p + 'within', 'Within', 1, 5, c.within, ' s');
+      case 'chance': return slider(p + 'p', 'Chance on each press', 5, 95, c.p, ' in 100', 5);
+      case 'shake': return slider(p + 'thr', 'Fire above this movement (the dashed line on the chart)', 5, 126, c.thr, '') + '<p class="fine" style="margin:6px 0 0">Movement is one number for the whole Pawprint, with no direction. Gentle shakes read about 60, medium about 100, hard 127.</p>' + slider(p + 'hold', 'It has to stay above for', 0, 1, c.hold || 0, ' s', 0.1);
+      case 'still': return slider(p + 'thr', 'Counts as still below', 1, 20, c.thr, '') + slider(p + 'secs', 'For at least', 5, 300, c.secs, ' s', 5);
+      case 'posture':
+        return '<div class="fld"><div class="lbl">Tilt, per axis</div>' + c.ax.map(function (a, k) {
+          return '<div class="ax-row"><label class="form-check m-0 d-flex gap-2 align-items-center"><input type="checkbox" class="form-check-input mt-0" id="' + p + 'on' + k + '"' + (a.on ? ' checked' : '') + '> ' + AXN[k] + '</label><select class="form-select" id="' + p + 'dir' + k + '" aria-label="' + AXN[k] + ' direction"><option value="out"' + (a.dir === 'out' ? ' selected' : '') + '>outside the range</option><option value="above"' + (a.dir === 'above' ? ' selected' : '') + '>above the top only</option><option value="below"' + (a.dir === 'below' ? ' selected' : '') + '>below the bottom only</option></select><input type="number" class="form-control" id="' + p + 'lo' + k + '" value="' + a.lo + '" aria-label="' + AXN[k] + ' bottom"><input type="number" class="form-control" id="' + p + 'hi' + k + '" value="' + a.hi + '" aria-label="' + AXN[k] + ' top"></div>';
+        }).join('') + '<p class="fine" style="margin:8px 0 0">Bottom and top are in the Pawprint\'s own angle units. It fires when any ticked axis does what its choice says. Drag the lines on the Live tab to fine tune.</p><button class="btn btn-quiet btn-sm mt-2" data-act="restInEd" data-i="' + i + '">Set the resting position from the Pawprint now</button></div>';
+      case 'volt': return '<p class="note-box" style="margin-top:12px">Experimental on the Pawprint itself. Nothing plugged in reads about 80 here.</p>' + slider(p + 'vlo', 'Allowed from', 0, 250, c.lo, '') + slider(p + 'vhi', 'to', 5, 255, c.hi, '');
+      case 'reaction': return slider(p + 'min', 'Lights go green after at least', 1, 10, c.min, ' s') + slider(p + 'win', 'You have', 1, 8, c.win, ' s to press') + '<p class="fine" style="margin:6px 0 0">The Pawprint lights go green; press before the time runs out or the rule fires and they flash red.</p>';
+    }
+    return '';
+  }
+  function thenFields(a) {
+    var wf = '<div class="fld"><label for="f_wf">Waveform</label><select class="form-select" id="f_wf">' + WAVES.map(function (w) { return '<option' + (a.wf === w ? ' selected' : '') + '>' + w + '</option>'; }).join('') + '</select></div>';
+    switch (a.type) {
+      case 'override': return slider('f_delta', 'Change', -30, 30, a.delta, '') + slider('f_dur', 'For', 1, 60, a.dur, ' s') + wf + '<p class="fine" style="margin:6px 0 0">Or pick a saved override: <select class="form-select d-inline-block" style="width:auto" id="f_preset"><option>none</option><option>Gentle lift</option><option>Surge</option></select></p>';
+      case 'follow': return slider('f_fmin', 'Extra strength just past the limit', 0, 30, a.min, '') + slider('f_fmax', 'Extra strength at the furthest reading', 1, 40, a.max, '') + '<p class="fine" style="margin:6px 0 0">New in the console: while the rule lasts, the console sends short temporary changes that follow the reading, and hands them back when it ends.</p>';
+      case 'bump': return slider('f_delta', 'Change the base level by', -10, 10, a.delta, '');
+      case 'ramp': return slider('f_delta', 'Add', 1, 5, a.delta, '') + slider('f_every', 'every', 1, 30, a.every, ' s') + slider('f_upto', 'up to', 1, 30, a.upto, '');
+    }
+    return '';
+  }
+  function renderEditor() {
+    var r = ed, grp = {}, wh = r.when, many = wh.conds.length > 1;
+    Object.keys(ACTS).forEach(function (k) { (grp[ACTS[k].g] = grp[ACTS[k].g] || []).push(k); });
+    var needBox = !ACTS[r.then.type].nobox;
+    var conds = wh.conds.map(function (c, i) {
+      return '<div class="cond"><div class="cond-head"><select class="form-select" id="c' + i + '_type" aria-label="Condition ' + (i + 1) + '">' + Object.keys(TYPES).map(function (k) { return '<option value="' + k + '"' + (c.type === k ? ' selected' : '') + '>' + TYPES[k].label + '</option>'; }).join('') + '</select>' + (many ? '<button class="btn btn-quiet btn-icon" data-act="rmCond" data-i="' + i + '" aria-label="Remove this condition"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>' : '') + '</div>' + condFields(c, i) + '</div>';
+    }).join('<div class="cond-join">' + (wh.mode === 'all' ? 'and' : 'or') + '</div>');
+    $('#drawer').innerHTML = '<div class="drawer-head"><h2>' + (r._new ? 'New rule' : 'Edit rule') + '</h2><button class="btn btn-quiet btn-icon" data-act="closeEd" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>' +
+      '<div class="drawer-body"><div class="fld"><label for="f_name">Name</label><input class="form-control" id="f_name" value="' + esc(r.name) + '"></div>' +
+      '<div class="sentence" id="sent">' + esc(sentence(r)) + '</div>' +
+      '<div class="grp">1. When' + (devs.length > 1 ? ', from <select class="form-select d-inline-block" style="width:auto" id="f_src" aria-label="Which Pawprint">' + devs.map(function (d) { return '<option value="' + d.id + '"' + (d.id === r.src ? ' selected' : '') + '>' + esc(d.name) + '</option>'; }).join('') + '</select>' : '') + '</div>' + conds +
+      '<button class="btn btn-quiet btn-sm mt-3" data-act="addCond">Add another condition</button>' +
+      (many ? '<div class="fld"><div class="lbl">The rule is on when</div><div class="seg" id="f_mode"><button data-mode="all" class="' + (wh.mode === 'all' ? 'on' : '') + '">All of them</button><button data-mode="any" class="' + (wh.mode === 'any' ? 'on' : '') + '">Any of them</button></div></div>' + slider('r_span', 'They have to hold together for at least', 0, 5, wh.span || 0, ' s', 0.5) : '') +
+      (many && r.then.type === 'follow' ? '<div class="fld"><label for="f_comb">Strength follows</label><select class="form-select" id="f_comb"><option value="max"' + (wh.combine === 'max' ? ' selected' : '') + '>the largest reading</option><option value="avg"' + (wh.combine === 'avg' ? ' selected' : '') + '>the average reading</option></select></div>' : '') +
+      '<div class="grp">2. Do</div>' + Object.keys(grp).map(function (g) { return '<div class="fine" style="margin:10px 0 4px"><b>' + g + '</b></div><div class="opt-grid">' + grp[g].map(function (k) { return '<button class="opt' + (r.then.type === k ? ' on' : '') + '" data-then="' + k + '">' + ACTS[k].label + '<small>' + ACTS[k].sub + '</small></button>'; }).join('') + '</div>'; }).join('') + thenFields(r.then) +
+      (needBox ? '<div class="grp">3. On</div><div class="fld" style="margin-top:6px"><div class="row2"><select class="form-select" id="f_box" style="width:auto"><option value="all"' + (r.to.box === 'all' ? ' selected' : '') + '>Every box</option>' + boxes.map(function (b) { return '<option value="' + b.id + '"' + (r.to.box === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>'; }).join('') + '</select><div class="seg" id="f_ch">' + ['A', 'B', 'AB'].map(function (c) { return '<button data-ch="' + (c === 'AB' ? '' : c) + '" data-v="' + c + '" class="' + (r.to.ch === c ? 'on' : '') + '">' + (c === 'AB' ? 'Both' : c) + '</button>'; }).join('') + '</div></div></div>' : '') +
+      '<div class="grp">' + (needBox ? '4' : '3') + '. Limits</div>' + slider('f_cool', 'At most once every', 0, 120, r.lim.cool, ' s', 5) + slider('f_max2', 'No more than (0 means no limit)', 0, 20, r.lim.max, ' times') +
+      '<div class="form-check form-switch d-flex align-items-center gap-2 ps-0 mt-3"><input class="form-check-input ms-0" type="checkbox" role="switch" id="f_dry" ' + (r.lim.dry ? 'checked' : '') + '><label for="f_dry">Dry run: log what it would do, send nothing</label></div></div>' +
+      '<div class="drawer-foot"><button class="btn btn-ink" data-act="saveEd">Save rule</button><button class="btn btn-quiet" data-act="closeEd">Cancel</button><span style="flex:1"></span>' + (r._new ? '' : '<button class="btn btn-quiet" style="color:var(--stop)" data-act="delEd">Delete</button>') + '</div>';
+  }
+  function edUpdate() { $('#sent').textContent = sentence(ed); }
+  function condField(i, key, el) {
+    var c = ed.when.conds[i], v = el.type === 'checkbox' ? el.checked : (el.tagName === 'SELECT' || el.type === 'number' || el.type === 'range') ? (el.tagName === 'SELECT' ? el.value : +el.value) : el.value;
+    var m;
+    if ((m = /^(on|dir|lo|hi)(\d)$/.exec(key))) { c.ax[+m[2]][m[1]] = v; if (m[1] === 'dir' || m[1] === 'on') renderEditor(); return; }
+    if (key === 'vlo') c.lo = v; else if (key === 'vhi') c.hi = v; else c[key] = v;
+    var vs = $('#' + el.id + 'V'); if (vs) { var unit = { n: c.type === 'multi' ? '' : ' s', within: ' s', hold: ' s', secs: ' s', win: ' s', min: ' s', p: ' in 100' }[key] || ''; vs.textContent = (key === 'hold' ? (+v).toFixed(1) : v) + unit; }
+  }
+
+  /* ---------------- events ---------------- */
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-tab],[data-go],[data-act],[data-then],[data-v],[data-shake],[data-sel],[data-mode]'); if (!el) return;
+    if (el.dataset.tab) { state.tab = el.dataset.tab; drawTabs(); if (state.tab === 'rules') drawRules(); return; }
+    if (el.dataset.go === 'pair') { state.tab = 'pair'; drawTabs(); return; }
+    if (el.dataset.sel !== undefined) { dev = devs[+el.dataset.sel]; drawCharts(); drawPawCard(); drawLive(); simSync(); return; }
+    if (el.dataset.shake) { if (live(dev)) { dev.shakePeak = +el.dataset.shake; dev.shakeAt = now(); } return; }
+    if (el.dataset.then) { var k2 = el.dataset.then; ed.then = Object.assign({ type: k2 }, copy({ stop: {}, pause: {}, play: {}, next: {}, prev: {}, session: {}, override: { delta: 8, dur: 6, wf: 'Shade' }, follow: { min: 0, max: 25 }, cancelov: {}, bump: { delta: 2 }, ramp: { delta: 1, every: 2, upto: 10 }, lights: {} }[k2])); renderEditor(); return; }
+    if (el.dataset.mode) { ed.when.mode = el.dataset.mode; renderEditor(); return; }
+    if (el.dataset.v && el.closest('#f_ch')) { ed.to.ch = el.dataset.v; renderEditor(); return; }
+    var a = el.dataset.act; if (!a) return;
+    var i = +el.dataset.i, row = el.closest('.rule'), rule = row && rules.filter(function (x) { return x.id === +row.dataset.id; })[0];
+    if (a === 'edit') openEditor(rule);
+    else if (a === 'test') { var save = rule.lim.dry; rule.lim.dry = true; fire(rule, 'start', 1); rule.lim.dry = save; drawRules(); toast('Tried "' + rule.name + '" as a dry run. Nothing was sent.'); }
+    else if (a === 'closeEd') closeEditor();
+    else if (a === 'addCond') { ed.when.conds.push(newCond('press')); renderEditor(); }
+    else if (a === 'rmCond') { ed.when.conds.splice(i, 1); renderEditor(); }
+    else if (a === 'restInEd') { setRest(ed.when.conds[i]); renderEditor(); toast('Resting position taken from ' + dev.name); }
+    else if (a === 'saveEd') { var o = ed; delete o._new; var orig = o._orig; delete o._orig; o.st = orig ? orig.st : { active: false, fired: 0, last: -999, flash: 0 }; o.when.conds.forEach(function (c) { c.st = c.st || {}; }); if (orig) rules[rules.indexOf(orig)] = o; else rules.push(o); closeEditor(); state.tab = 'rules'; drawTabs(); drawRules(); toast('Saved "' + o.name + '"' + (o.lim.dry ? ' as a dry run' : '')); }
+    else if (a === 'delEd') { rules.splice(rules.indexOf(ed._orig), 1); closeEditor(); toast('Rule deleted'); }
+    else if (a === 'scan') { state.scanning = true; state.found = []; drawPair(); setTimeout(function () { state.scanning = false; state.found = [{ addr: '18:24:13:02:71:0A', rssi: -74 }, { addr: '18:24:13:02:90:2E', rssi: -88 }]; drawPair(); }, 1400); }
+    else if (a === 'pairNew') {
+      var f = state.found[i]; state.connecting = f.addr; drawPair();
+      setTimeout(function () { var d = newDev({ id: f.addr, name: 'Pawprint ' + (devs.length + 1), status: 'connected', link: true, signal: f.rssi, battery: 70, seen: 'now', power: true }); devs.push(d); state.found = state.found.filter(function (x) { return x !== f; }); state.connecting = null; d.editing = true; log(d.name + ' paired and saved (' + d.model + ', ' + d.id + ')'); toast('Saved. Give it a name you will recognise.'); drawPair(); drawPawCard(); stBar(); }, 1500);
+    }
+    else if (a === 'connNow') { var d1 = devs[i]; if (!d1.power) { toast(d1.name + ' is not switched on, so there is nothing to connect to yet.'); } else { d1.status = 'connecting'; setTimeout(function () { d1.status = 'connected'; d1.link = true; d1.seen = 'now'; d1.signal = d1.signal || -74; delete banners[d1.id]; showBanner(); log(d1.name + ' connected'); }, 1200); } }
+    else if (a === 'disc') { var d2 = devs[i]; d2.status = 'off'; d2.link = false; d2.power = d2.power; delete banners[d2.id]; showBanner(); log(d2.name + ' disconnected by you', 'dry'); drawPawCard(); stBar(); }
+    else if (a === 'forget') { var d3 = devs[i]; devs.splice(i, 1); if (dev === d3) dev = devs[0] || newDev({ id: 'none', name: 'No Pawprint' }); delete banners[d3.id]; showBanner(); log(d3.name + ' forgotten. Rules that used it wait for a Pawprint to be chosen.', 'dry'); drawPair(); drawPawCard(); stBar(); drawRules(); }
+    else if (a === 'rename') { devs[i].editing = true; drawPair(); var inp = $('#rn-' + i); if (inp) inp.focus(); }
+    else if (a === 'saveName') { var nm = ($('#rn-' + i).value || '').trim(); if (nm) devs[i].name = nm; devs[i].editing = false; drawPair(); drawPawCard(); drawRules(); }
+  });
+  document.addEventListener('change', function (ev) {
+    var t = ev.target, id = t.id || '', m;
+    if (t.matches('[data-act=toggle]')) { var row = t.closest('.rule'), r = rules.filter(function (x) { return x.id === +row.dataset.id; })[0]; r.on = t.checked; drawRules(); return; }
+    if (t.dataset && t.dataset.auto !== undefined) { var d = devs[+t.dataset.auto]; d.auto = t.checked; log(d.name + ': ' + (d.auto ? 'will connect by itself when it switches on' : 'will not connect by itself; use Connect now'), 'dry'); return; }
+    if (id === 'swArm') { state.armed = t.checked; log(state.armed ? 'Pawprint rules switched on' : 'Pawprint rules switched off: they only log what they would do', state.armed ? 'ok' : 'dry'); }
+    if (id === 'selLoss') state.onLoss = t.value;
+    if (id === 'liveSel') { dev = devs[+t.value]; drawCharts(); drawPawCard(); simSync(); return; }
+    if (id === 'vSel') { dev = devs[+t.value]; syncSliders(); drawCharts(); drawLive(); drawPawCard(); return; }
+    if (!ed) return;
+    if ((m = /^c(\d+)_(.+)$/.exec(id))) {
+      if (m[2] === 'type') { ed.when.conds[+m[1]] = newCond(t.value); renderEditor(); return; }
+      condField(+m[1], m[2], t); edUpdate(); return;
+    }
+    if (id === 'f_src') { ed.src = t.value; edUpdate(); }
+    if (id === 'f_box') { ed.to.box = t.value; edUpdate(); }
+    if (id === 'f_wf') { ed.then.wf = t.value; edUpdate(); }
+    if (id === 'f_comb') { ed.when.combine = t.value; edUpdate(); }
+    if (id === 'f_dry') ed.lim.dry = t.checked;
+    if (id === 'f_name') ed.name = t.value;
+  });
+  document.addEventListener('input', function (ev) {
+    var t = ev.target, id = t.id || '', m;
+    if (id === 'rngCap') { state.cap = +t.value; $('#capVal').textContent = '+' + state.cap; return; }
+    if (!ed || !id) return;
+    if (id === 'f_name') { ed.name = t.value; return; }
+    if ((m = /^c(\d+)_(.+)$/.exec(id)) && (t.type === 'range' || t.type === 'number')) { condField(+m[1], m[2], t); edUpdate(); return; }
+    if (id.indexOf('f_') !== 0 && id !== 'r_span') return;
+    var v = +t.value, vs = $('#' + id + 'V'), unit = { r_span: ' s', f_dur: ' s', f_every: ' s', f_cool: ' s', f_max2: ' times' }[id] || '';
+    if (vs) vs.textContent = v + unit;
+    var a = ed.then;
+    if (id === 'r_span') ed.when.span = v; else if (id === 'f_fmin') a.min = v; else if (id === 'f_fmax') a.max = v; else if (id === 'f_delta') a.delta = v;
+    else if (id === 'f_dur') a.dur = v; else if (id === 'f_every') a.every = v; else if (id === 'f_upto') a.upto = v;
+    else if (id === 'f_cool') ed.lim.cool = v; else if (id === 'f_max2') ed.lim.max = v;
+    edUpdate();
+  });
+  function setRest(only) {
+    var rest = [last('x'), last('y'), last('z')];
+    var apply = function (c) { c.ax.forEach(function (a, k) { a.lo = Math.max(-126, rest[k] - 20); a.hi = Math.min(126, rest[k] + 20); }); };
+    if (only) { apply(only); return; }
+    var msg = $('#restMsg'), n = 5; msg.hidden = false; msg.textContent = 'Hold the Pawprint still. Measuring... ' + n;
+    var iv = setInterval(function () {
+      n--; if (n > 0) { msg.textContent = 'Hold the Pawprint still. Measuring... ' + n; return; } clearInterval(iv);
+      rules.forEach(function (r) { if (r.src === dev.id) r.when.conds.forEach(function (c) { if (c.type === 'posture') apply(c); }); });
+      msg.textContent = 'Resting position saved: X ' + rest[0] + ', Y ' + rest[1] + ', Z ' + rest[2] + '. The tilt conditions now allow 20 either side.'; log('Resting position set from ' + dev.name + ': X ' + rest[0] + ', Y ' + rest[1] + ', Z ' + rest[2], 'ok'); drawRules();
+    }, 1000);
+  }
+  document.addEventListener('click', function (ev) {
+    var id = ev.target.id, c = ev.target.closest && ev.target.closest.bind(ev.target);
+    if (id === 'btnRest') setRest();
+    if (id === 'btnNewRule' || id === 'btnNewRule2') openEditor(null);
+    if (id === 'btnClearLog') { logRows = []; drawLog(); }
+    if (id === 'scrim') closeEditor();
+    if (id === 'btnStopAll' || (c && c('#btnStopAll'))) { stopAll(); state.session = 'stopped'; log('Stop pressed: everything at 0', 'lost'); toast('Everything stopped'); }
+    if (id === 'btnTheme' || (c && c('#btnTheme'))) { var d = document.documentElement; d.setAttribute('data-bs-theme', d.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark'); }
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (ed) closeEditor(); else $('#btnStopAll').click(); } });
+
+  // the virtual Pawprint: whichever one is chosen in the bar
+  var vb = $('#vBtn'), held = null;
+  function btn(d) { if (d) { held = dev; held.btn = live(held); } else if (held) { held.btn = false; held = null; } vb.classList.toggle('down', d); }
+  vb.addEventListener('pointerdown', function (e) { vb.setPointerCapture(e.pointerId); btn(true); });
+  vb.addEventListener('pointerup', function () { btn(false); });
+  vb.addEventListener('pointercancel', function () { btn(false); });
+  function syncSliders() { $('#tX').value = dev.tx; $('#tY').value = dev.ty; $('#tZ').value = dev.tz; $('#tV').value = dev.volt; }
+  ['tX', 'tY', 'tZ', 'tV'].forEach(function (id) { $('#' + id).addEventListener('input', function (e) { var v = +e.target.value; if (id === 'tX') dev.tx = v; if (id === 'tY') dev.ty = v; if (id === 'tZ') dev.tz = v; if (id === 'tV') dev.volt = v; }); });
+  $('#vDrop').addEventListener('click', function () { if (dev.status !== 'connected') return; if (dev.link) loseLink(dev, 'drop'); else restoreLink(dev, 'is back'); simSync(); });
+  $('#vPower').addEventListener('click', function () { if (dev.power) powerOff(dev); else powerOn(dev); simSync(); drawPawCard(); });
+
+  // start
+  drawTabs(); drawLive(); drawRules(); drawPair(); drawSafety(); drawConsole(); drawPawCard(); drawLog(); stBar(); simSync();
+  log('Pawprint 1 connected (47L120300, battery 60%)');
+  setInterval(tick, 100);
+  window.addEventListener('resize', drawCharts);
+  window.__pp = { rules: rules, boxes: boxes, state: state, devs: devs, tick: tick, get dev() { return dev; } };
+})();
+
+</script>
+</body>
+</html>
