@@ -61,6 +61,10 @@ pub struct SavedSession {
     pub name: String,
     /// Seconds; 0 means until stopped.
     pub length: u32,
+    /// The key of the box that `A` and `B` below belong to. Absent in a session saved before boxes could be removed, when
+    /// they were always the first box's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_key: Option<String>,
     #[serde(rename = "A")]
     pub a: SavedChannel,
     #[serde(rename = "B")]
@@ -68,6 +72,15 @@ pub struct SavedSession {
     /// The other boxes. `A` and `B` above are the first box's, as older versions wrote them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<SavedBox>,
+}
+
+impl SavedSession {
+    /// Whether the session holds any base level. One saved before levels were kept holds none, and loading it leaves the
+    /// levels as they are.
+    pub fn has_levels(&self) -> bool {
+        let any = |a: &SavedChannel, b: &SavedChannel| a.base.is_some() || b.base.is_some();
+        any(&self.a, &self.b) || self.boxes.iter().any(|x| any(&x.a, &x.b))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -310,6 +323,8 @@ pub struct Workspace {
     #[serde(rename = "B")]
     pub b: WsChannel,
     pub session: WsSession,
+    /// The number the next new box takes (`box-N`). Kept so a box that was forgotten never has its key given to another.
+    pub next_box: u32,
     /// Every box known, the first included (its playlists are also the top-level `A` and `B`, which older versions read).
     pub boxes: Vec<WsBox>,
 }

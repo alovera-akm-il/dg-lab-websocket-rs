@@ -311,6 +311,7 @@
   var BTN_CH = ['toggle', 'next', 'prev', 'level', 'cancelOverride'];
   var BTN_STEPS = [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5];
   var lastPressSeq = null;
+  var lastNoticeSeq = null;
 
   function opts(list, cur) {
     return list.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(cur) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('');
@@ -340,6 +341,13 @@
     if (t === 'level') a.delta = +($li.find('.bm-delta').val() || 1);
     if (t === 'override') { a.preset = $li.find('.bm-preset').val() || (state.saved.overrides[0] || {}).name; if (!a.preset) return null; }
     return a;
+  }
+  /** Shows a message the server wants shown, once (why something was not done). Not on the first state after a reload. */
+  function announceNotice() {
+    var n = state.notice;
+    if (!n) { if (lastNoticeSeq === null) lastNoticeSeq = 0; return; }
+    if (lastNoticeSeq !== null && n.seq !== lastNoticeSeq) toast(n.text);
+    lastNoticeSeq = n.seq;
   }
   /** Announces a tap on one of the app's buttons, once. */
   function announcePress() {
@@ -572,7 +580,8 @@
     }
     if (kind === 'sessions') {
       var boxes = sessionBoxes(s), many = boxes.length > 1;
-      return fmtSessLen(s.length) + '. ' + boxes.map(function (b) {
+      var holds = boxes.some(function (b) { return b.A.base != null || b.B.base != null; });
+      return fmtSessLen(s.length) + '. ' + (holds ? '' : 'No levels saved. ') + boxes.map(function (b) {
         return (many ? b.name + ': ' : '') + CHS.map(function (ch) { return ch + ' ' + count(b[ch].items.length) + (b[ch].base != null ? ' at ' + b[ch].base : ''); }).join(', ') + '.';
       }).join(' ');
     }
@@ -581,10 +590,25 @@
     return t;
   }
 
-  /** The boxes of a saved session with their channels. The first box's are the session's own A and B. */
+  /** The boxes of a saved session with their channels. The session's own A and B belong to the box named by `box`. */
   function sessionBoxes(s) {
-    var first = state.boxes[0];
-    return [{ key: first.key, name: first.name, A: s.A, B: s.B }].concat((s.boxes || []).map(function (b) { return { key: b.key, name: b.name, A: b.A, B: b.B }; }));
+    var named = function (key, saved) { var b = boxByKey(key); return b ? b.name : (saved || key); };
+    var key = s.box || state.boxes[0].key;
+    return [{ key: key, name: named(key), A: s.A, B: s.B }].concat((s.boxes || []).map(function (b) { return { key: b.key, name: named(b.key, b.name), A: b.A, B: b.B }; }));
+  }
+  function joinNames(n) { return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1]; }
+  /**
+   * The boxes a saved session cannot be loaded without. It uses the boxes that have something to play in it. One that is
+   * not known (it was forgotten) always stops it; with more than one box used, every one must also be connected.
+   */
+  function sessionNeeds(saved) {
+    var used = sessionBoxes(saved).filter(function (b) { return b.A.items.length || b.B.items.length; });
+    var gone = used.filter(function (b) { return !boxByKey(b.key); }).map(function (b) { return b.name; });
+    var off = used.length >= 2 ? used.filter(function (b) { return boxByKey(b.key) && !boxByKey(b.key).connected; }).map(function (b) { return b.name; }) : [];
+    var all = used.map(function (b) { return b.name; }), text = '';
+    if (gone.length) text = '\u201c' + saved.name + '\u201d uses ' + joinNames(gone) + ', which this program no longer has. It was not loaded.';
+    else if (off.length) text = '\u201c' + saved.name + '\u201d uses ' + all.length + ' boxes (' + joinNames(all) + '), and ' + joinNames(off) + (off.length === 1 ? ' is' : ' are') + ' not connected, so it was not loaded. Connect ' + (off.length === 1 ? 'it' : 'them') + ' in the DG-LAB app and load it again.';
+    return { gone: gone, off: off, text: text };
   }
   var BIG_RAISE = 30;   // a load that raises a level by more than this asks first, as dgctl does
   /** What loading this session would raise by more than BIG_RAISE, as sentences, for the boxes that are connected. */
@@ -612,14 +636,14 @@
   function menuHtml(kind, ch) {
     var list = state.saved[kind], owner = ownerOf(kind, ch);
     var items = list.length ? list.map(function (s) {
-      var current = owner && owner.name === s.name;
-      return '<div class="sm-item' + (current ? ' is-current' : '') + '">' +
-        '<button type="button" class="sm-load" data-name="' + esc(s.name) + '"><span class="sm-name">' + esc(s.name) + (current ? ' <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>' : '') + '</span><span class="sm-meta">' + esc(savedMeta(kind, s)) + '</span></button>' +
+      var current = owner && owner.name === s.name, need = kind === 'sessions' ? sessionNeeds(s) : null;
+      return '<div class="sm-item' + (current ? ' is-current' : '') + (need && need.text ? ' is-blocked' : '') + '">' +
+        '<button type="button" class="sm-load" data-name="' + esc(s.name) + '"><span class="sm-name">' + esc(s.name) + (current ? ' <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>' : '') + '</span><span class="sm-meta">' + esc(savedMeta(kind, s)) + '</span>' + (need && need.text ? '<span class="sm-meta sm-need">' + esc(need.gone.length ? 'Needs ' + joinNames(need.gone) + ', which was removed.' : 'Needs ' + joinNames(need.off) + ' connected.') + '</span>' : '') + '</button>' +
         '<button type="button" class="sm-del" data-name="' + esc(s.name) + '" aria-label="Delete ' + esc(s.name) + '"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>' +
         '</div>';
     }).join('') : '<p class="sm-empty fine">Nothing saved yet.</p>';
     var actions = '';
-    if (owner && owner.name && owner.dirty) actions += '<button type="button" class="dropdown-item sm-update">Save changes to &ldquo;' + esc(owner.name) + '&rdquo;</button>';
+    if (owner && owner.name && (owner.dirty || owner.levels === false)) actions += '<button type="button" class="dropdown-item sm-update">' + (owner.levels === false ? 'Save changes and levels to' : 'Save changes to') + ' &ldquo;' + esc(owner.name) + '&rdquo;</button>';
     var saveLabel = kind === 'overrides' ? 'Save current settings&hellip;' : 'Save as new ' + KIND_NOUN[kind] + '&hellip;';
     actions += '<button type="button" class="dropdown-item sm-saveas"' + (ownerEmpty(kind, ch) ? ' disabled' : '') + '>' + saveLabel + '</button>';
     return '<button type="button" class="btn btn-quiet btn-sm dropdown-toggle" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span>' + KIND_LABEL[kind] + '</span></button>' +
@@ -660,8 +684,14 @@
    */
   function loadSession(name) {
     var saved = findSaved('sessions', name), s = state.session;
+    var need = saved && sessionNeeds(saved);
+    if (need && need.text) { toast(need.text); return; }   // the server refuses too; this says so without asking about anything else first
     var have = state.boxes.some(function (b) { return CHS.some(function (ch) { return b.playlists[ch].items.length; }); });
-    var go = function () { sendThen('loadSession', { name: name }, 'Loaded ' + name + ': the base levels, playlists and length are set. Press Start session when you are ready.'); };
+    var holds = saved && sessionBoxes(saved).some(function (b) { return b.A.base != null || b.B.base != null; });
+    var go = function () {
+      sendThen('loadSession', { name: name }, holds ? 'Loaded ' + name + ': the base levels, playlists and length are set. Press Start session when you are ready.'
+        : 'Loaded ' + name + ': the playlists and length are set. It holds no levels (it was saved before levels were kept), so the levels are as they were. Set them, then Save changes and levels in Saved sessions.');
+    };
     var notes = [], raises = saved ? sessionRaises(saved) : [];
     if (have && !(s.name && !s.dirty)) notes.push(s.name ? 'Your edits to ' + s.name + ' have not been saved.' : 'The current playlists are not saved as a session.');
     if (raises.length) notes.push('Loading it raises ' + raises.join(', ') + '. Nothing plays until you start the session.');
@@ -998,7 +1028,8 @@
       return '<div class="bx-card" data-box="' + esc(b.key) + '"><div class="bx-row">' +
         '<input class="form-control form-control-sm" value="' + esc(b.name) + '" maxlength="24" aria-label="Name of ' + esc(b.name) + '">' +
         '<span class="tag' + (is2(b) ? ' t2' : '') + '">' + esc(b.label || b.type) + '</span></div>' +
-        '<p class="fine">' + (id ? 'Box ID <code>' + esc(id) + '</code>' + (b.ids.length > 1 ? ' (earlier: ' + b.ids.slice(0, -1).map(esc).join(', ') + ')' : '') + '. ' : '') + (b.connected ? 'Connected.' : 'Not connected.') + '</p></div>';
+        '<p class="fine">' + (id ? 'Box ID <code>' + esc(id) + '</code>' + (b.ids.length > 1 ? ' (earlier: ' + b.ids.slice(0, -1).map(esc).join(', ') + ')' : '') + '. ' : '') + (b.connected ? 'Connected.' : 'Not connected.') + '</p>' +
+        '<div class="bx-row"><button type="button" class="btn btn-quiet btn-sm" data-act="forget"' + (b.connected ? ' disabled title="A connected box would only come back. Disconnect it in the DG-LAB app first."' : '') + '>Forget this box</button></div></div>';
     }).join(''));
   }
   function renderSettings() {
@@ -1093,6 +1124,14 @@
       send('intensity', { box: $l.data('box'), ch: $l.data('ch'), target: +$r.val() });
     });
     $('#ovBoxSeg').on('click', 'button', function () { ovf.box = $(this).data('ovbox') === 'all' ? 'all' : 'view'; ovChanged(); syncControls(); });
+    $('#setBoxList').on('click', '[data-act="forget"]', function () {
+      var key = $(this).closest('[data-box]').data('box'), b = boxByKey(key);
+      if (!b || b.connected) return;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('settingsModal')).hide();
+      setTimeout(function () {
+        askConfirm('Forget ' + b.name + '?', 'Its name, ID and playlists are removed, and a saved session that uses it can no longer be loaded. If it connects again it will be a new box. This cannot be undone.', 'Forget', function () { sendThen('forgetBox', { box: key }, b.name + ' forgotten.'); });
+      }, 250);
+    });
     $('#setBoxList').on('change', 'input', function () {
       var key = $(this).closest('[data-box]').data('box'), name = $.trim(this.value);
       if (!name) { this.value = boxByKey(key).name; return; }
@@ -1323,7 +1362,7 @@
       var p = pl(ch);
       update('list-' + ch, [p.items, p.index, p.status, p.mode, p.name, p.dirty, p.held, base(ch), state.limits.ceiling, capOf(ch), vmax, viewKey, state.multi, viewBox().type], function () { renderList(ch); });
     });
-    update('menus', [state.saved, state.session.name, state.session.dirty, state.boxes.map(function (bx) { return CHS.map(function (ch) { var p = bx.playlists[ch]; return [p.name, p.dirty, p.items.length]; }); }), state.boxes.map(function (bx) { return bx.key + bx.name; })], renderMenus);
+    update('menus', [state.saved, state.session.name, state.session.dirty, state.boxes.map(function (bx) { return CHS.map(function (ch) { var p = bx.playlists[ch]; return [p.name, p.dirty, p.items.length]; }); }), state.boxes.map(function (bx) { return bx.key + bx.name + bx.connected; })], renderMenus);
     update('session', [state.session.name, state.session.dirty, state.session.length, state.session.status, state.multi, viewKey, state.boxes.map(function (bx) { return CHS.map(function (ch) { return bx.playlists[ch].items.length; }); }), state.boxes.map(function (bx) { return bx.name; })], renderSession);
     if (!prefsApplied) {      // first state: seed the forms from the preferences saved in config.json
       prefsApplied = true;
@@ -1336,6 +1375,7 @@
     update('settings', [state.limits, state.config], renderSettings);
     update('buttons', [state.buttons, state.saved.overrides.map(function (o) { return o.name; })], renderButtons);
     announcePress();
+    announceNotice();
     if ($('#settingsModal').hasClass('show')) paintSetMax();   // the drop warning follows the base levels while the dialog is open
     update('ovceil', [state.limits.ceiling, prefsApplied, state.multi, viewKey, ovf.box], renderOvForm);
     updateProgress();

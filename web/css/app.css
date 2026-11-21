@@ -594,3 +594,5 @@ input.level.signed::-moz-range-progress { background: transparent; }
 .bx-card .fine { margin: 0; }
 .bx-card code { color: var(--ink); background: var(--sunk); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; font-size: 12.5px; }
 @media (max-width: 991.98px) { .box-sec { background: var(--surface); } .box-sec.is-shown { background: var(--surface); } }
+.sm-item.is-blocked .sm-name, .sm-item.is-blocked .sm-meta:not(.sm-need) { opacity: 0.6; }
+.sm-need { display: block; color: var(--caution); font-weight: 560; }

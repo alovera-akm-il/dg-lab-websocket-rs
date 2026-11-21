@@ -186,7 +186,7 @@ class FakeConsole:
         elif cmd == "saveSession":
             boxes = self.state.get("boxes") or [self.state]
             ch = lambda b, c: {"mode": b["playlists"][c]["mode"], "items": list(b["playlists"][c]["items"]), "base": b["channels"][c]["base"]}
-            entry = {"name": arg["name"], "length": self.state["session"]["length"], "A": ch(boxes[0], "A"), "B": ch(boxes[0], "B"),
+            entry = {"name": arg["name"], "length": self.state["session"]["length"], "box": boxes[0].get("key"), "A": ch(boxes[0], "A"), "B": ch(boxes[0], "B"),
                      "boxes": [{"key": b["key"], "name": b["name"], "A": ch(b, "A"), "B": ch(b, "B")} for b in boxes[1:]]}
             self.state["saved"]["sessions"] = [x for x in self.state["saved"]["sessions"] if x["name"] != arg["name"]] + [entry]
             self.state["session"]["name"], self.state["session"]["dirty"] = arg["name"], False
@@ -199,6 +199,8 @@ class FakeConsole:
                     if sb[c].get("base") is not None and b.get("connected", True):
                         b["channels"][c]["base"] = min(sb[c]["base"], b["channels"][c]["cap"])
             self.state["session"].update(name=arg["name"], status="stopped", length=sv["length"], dirty=False)
+        elif cmd == "forgetBox":
+            self.state["boxes"] = [b for b in self.state["boxes"] if b["key"] != arg["box"]]
         elif cmd == "renameBox":
             s["name"] = arg["name"]
         elif cmd == "bump":
@@ -690,6 +692,15 @@ class Sessions(unittest.TestCase):
         self.assertEqual(run(["session", "load", "Strong", "--yes"], self.c)[0], 0)
         self.assertEqual(self.c.state["boxes"][0]["channels"]["A"]["base"], 60)
 
+    def test_a_session_without_levels_says_so_when_loaded_and_in_the_list(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        self.c.state["saved"]["sessions"].append({"name": "Old", "length": 600, "A": {"mode": "loop", "items": [{"wf": "TIDE", "dur": 60, "level": 0}]}, "B": {"mode": "loop", "items": []}})
+        self.assertIn("no levels saved", run(["saved"], self.c)[1])
+        code, out, _ = run(["session", "load", "Old"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("holds no levels", out)
+        self.assertIn("session save", out)
+
     def test_a_load_that_lowers_or_raises_a_little_needs_no_yes(self):
         run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
         run(["level", "A", "20"], self.c)
@@ -701,6 +712,58 @@ class Sessions(unittest.TestCase):
         code, _, err = run(["session", "save", "Empty"], self.c)
         self.assertEqual(code, dgctl.EXIT_FAILED)
         self.assertIn("every playlist is empty", err)
+
+
+class RemovingBoxes(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole(multi=True)
+        self.addCleanup(self.c.close)
+
+    def two_box_session(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["--box", "box-2", "add", "B", "air", "30"], self.c)
+        self.assertEqual(run(["session", "save", "Both"], self.c)[0], 0)
+        run(["--box", "box-1", "clear", "A"], self.c)
+        self.c.received.clear()
+
+    def test_a_box_that_is_not_connected_can_be_forgotten(self):
+        self.c.state["boxes"][1]["connected"] = False
+        code, out, _ = run(["forget", "box-2"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[0], {"cmd": "forgetBox", "arg": {"box": "box-2"}})
+        self.assertEqual([b["key"] for b in self.c.state["boxes"]], ["box-1"])
+
+    def test_a_connected_box_is_refused_before_anything_is_sent(self):
+        code, _, err = run(["forget", "box-2"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("is connected", err)
+        self.assertEqual(self.c.received, [])
+        self.assertEqual(run(["forget", "box-9"], self.c)[0], dgctl.EXIT_USAGE)
+
+    def test_a_session_using_two_boxes_is_refused_with_only_one_connected(self):
+        self.two_box_session()
+        self.c.state["boxes"][1]["connected"] = False
+        code, _, err = run(["session", "load", "Both"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("uses 2 boxes (Box 1 and Box 2), and Box 2 is not connected", err)
+        self.assertEqual(self.c.received, [], "nothing was sent")
+        self.assertIn("cannot be loaded now: uses 2 boxes", run(["saved"], self.c)[1])
+        self.c.state["boxes"][1]["connected"] = True
+        self.assertEqual(run(["session", "load", "Both"], self.c)[0], 0)
+
+    def test_a_session_using_one_box_loads_with_the_other_disconnected(self):
+        run(["--box", "box-1", "add", "A", "tide", "1m"], self.c)
+        run(["session", "save", "Solo"], self.c)
+        self.c.state["boxes"][1]["connected"] = False
+        self.assertEqual(run(["session", "load", "Solo"], self.c)[0], 0)
+
+    def test_a_session_using_a_forgotten_box_is_refused(self):
+        self.two_box_session()
+        self.c.state["boxes"][1]["connected"] = False
+        run(["forget", "box-2"], self.c)
+        code, _, err = run(["session", "load", "Both"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("uses Box 2, which this program no longer has", err)
 
 
 if __name__ == "__main__":

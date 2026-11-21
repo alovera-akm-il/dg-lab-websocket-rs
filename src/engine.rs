@@ -126,6 +126,8 @@ enum Command {
     /// Stops one box: its playlists and overrides, and its levels to 0. The others carry on.
     StopBox { #[serde(rename = "box")] bx: String },
     RenameBox { #[serde(rename = "box")] bx: String, name: String },
+    /// Removes a box that is not connected, with its playlists. A connected box cannot be removed: it would only come back.
+    ForgetBox { #[serde(rename = "box")] bx: String },
     SetPrefs { theme: Option<String>, lib_dur: Option<u32>, ov_form: Option<OvForm> },
     /// What one of the app's ten buttons does; no action clears it.
     SetButton { n: usize, action: Option<ButtonAction> },
@@ -433,6 +435,12 @@ struct PingStats {
     stalled: Option<u64>,
 }
 
+/// Something the page should tell the person once: what happened to a command that could not be done.
+struct Notice {
+    seq: u64,
+    text: String,
+}
+
 /// The last tap on one of the app's buttons, for the page to announce.
 struct Press {
     seq: u64,
@@ -561,6 +569,11 @@ pub struct Engine {
     ping: PingStats,
     press: Option<Press>,
     press_seq: u64,
+    /// A message for the page to show once, such as why a session was not loaded.
+    notice: Option<Notice>,
+    notice_seq: u64,
+    /// The number the next new box takes. Never goes down, so a forgotten box's key is never reused.
+    next_box_no: u32,
 
     out: mpsc::UnboundedSender<Value>,
     events: broadcast::Sender<Arc<str>>,
@@ -608,6 +621,9 @@ impl Engine {
             ping: PingStats::default(),
             press: None,
             press_seq: 0,
+            notice: None,
+            notice_seq: 0,
+            next_box_no: 1,
             out,
             events: events.clone(),
             latest,
@@ -643,6 +659,9 @@ impl Engine {
                 }
             }
         }
+        // a key is never used twice, even for a box forgotten since: carry on from the highest number seen
+        let highest = workspace.boxes.iter().filter_map(|b| b.key.strip_prefix("box-").and_then(|n| n.parse::<u32>().ok())).max().unwrap_or(1);
+        e.next_box_no = e.next_box_no.max(workspace.next_box).max(highest);
         e.session.name = workspace.session.name.clone();
         e.session.length_s = workspace.session.length.min(MAX_SESSION_SECS);
         e.refresh_dirty();
@@ -1132,7 +1151,8 @@ impl Engine {
 
     /// Adds a box that has never been seen before.
     fn add_box(&mut self, kind: Kind) -> usize {
-        let n = self.boxes.len() + 1;
+        self.next_box_no += 1;
+        let n = self.next_box_no;
         self.boxes.push(BoxInfo { key: format!("box-{n}"), name: format!("Box {n}"), kind, active: None, ids: Vec::new() });
         self.chans.0.push([Chan::default(), Chan::default()]);
         self.lists.0.push([Playlist::new(), Playlist::new()]);
@@ -1694,6 +1714,10 @@ impl Engine {
                     warn!("ignoring a stop for unknown box {bx}");
                 }
             }
+            Command::ForgetBox { bx } => match self.boxes.iter().position(|b| b.key == bx) {
+                Some(i) => self.forget_box(i),
+                None => warn!("ignoring a forget of unknown box {bx}"),
+            },
             Command::RenameBox { bx, name } => {
                 let name: String = name.trim().chars().take(24).collect();
                 match self.boxes.iter_mut().find(|b| b.key == bx) {
@@ -1782,6 +1806,43 @@ impl Engine {
             p.pos_ms = 0;
         }
         self.resync(l);
+    }
+
+    /// Tells the page something, once.
+    fn tell(&mut self, text: String) {
+        info!("{text}");
+        self.notice_seq += 1;
+        self.notice = Some(Notice { seq: self.notice_seq, text });
+        self.dirty = true;
+    }
+
+    /// Removes a box that is not connected, with its playlists. The boxes after it move up, so what refers to a box by its
+    /// place (a level step waiting for an answer) is adjusted. The last box is not removed but made new: the program always has
+    /// one, ready to take the next box that connects.
+    fn forget_box(&mut self, b: usize) {
+        let name = self.boxes[b].name.clone();
+        if self.boxes[b].active.is_some() {
+            self.tell(format!("{name} is connected, so it cannot be removed: it would only come back. Disconnect it in the DG-LAB app first."));
+            return;
+        }
+        self.boxes.remove(b);
+        self.chans.0.remove(b);
+        self.lists.0.remove(b);
+        self.ovs.0.remove(b);
+        self.pending.retain(|_, p| !matches!(p, Pending::Step(l) if l.b == b));
+        for p in self.pending.values_mut() {
+            if let Pending::Step(l) = p
+                && l.b > b
+            {
+                l.b -= 1;
+            }
+        }
+        if self.boxes.is_empty() {
+            self.add_box(Kind::Coyote3);
+        }
+        info!("{name} forgotten");
+        self.ws_dirty = true;
+        self.dirty = true;
     }
 
     fn stop_all(&mut self) {
@@ -1933,10 +1994,21 @@ impl Engine {
             version: 1,
             name: name.into(),
             length: self.session.length_s,
+            box_key: Some(self.boxes[0].key.clone()),
             a: ch(0, Ch::A),
             b: ch(0, Ch::B),
             boxes: (1..self.boxes.len()).map(|b| SavedBox { key: self.boxes[b].key.clone(), name: self.boxes[b].name.clone(), a: ch(b, Ch::A), b: ch(b, Ch::B) }).collect(),
         }
+    }
+
+    /// The boxes a saved session holds: key, name, and the two channels. The session's own `A` and `B` belong to the box named
+    /// by `box_key`, or, in a session saved before that was recorded, to the first box.
+    fn session_entries<'a>(&self, s: &'a SavedSession) -> Vec<(String, String, &'a SavedChannel, &'a SavedChannel)> {
+        let key = s.box_key.clone().unwrap_or_else(|| self.boxes[0].key.clone());
+        let name = self.boxes.iter().find(|b| b.key == key).map_or_else(|| key.clone(), |b| b.name.clone());
+        let mut v = vec![(key, name, &s.a, &s.b)];
+        v.extend(s.boxes.iter().map(|b| (b.key.clone(), b.name.clone(), &b.a, &b.b)));
+        v
     }
 
     fn save_session(&mut self, name: &str) {
@@ -1969,15 +2041,37 @@ impl Engine {
 
     fn load_session(&mut self, name: &str) {
         let Some(s) = self.library.sessions.find(name).cloned() else { return };
+        let entries = self.session_entries(&s);
+        // the boxes the session actually uses, which are the ones with something to play
+        let used: Vec<&(String, String, &SavedChannel, &SavedChannel)> = entries.iter().filter(|e| !e.2.items.is_empty() || !e.3.items.is_empty()).collect();
+        let known = |key: &str| self.boxes.iter().any(|b| b.key == key);
+        let up = |key: &str| self.boxes.iter().any(|b| b.key == key && b.active.is_some());
+        let gone: Vec<String> = used.iter().filter(|e| !known(&e.0)).map(|e| e.1.clone()).collect();
+        let off: Vec<String> = if used.len() >= 2 { used.iter().filter(|e| known(&e.0) && !up(&e.0)).map(|e| e.1.clone()).collect() } else { Vec::new() };
+        let all: Vec<String> = used.iter().map(|e| e.1.clone()).collect();
+        if !gone.is_empty() {
+            self.tell(format!("\"{}\" uses {}, which this program no longer has. It was not loaded.", s.name, join_names(&gone)));
+            return;
+        }
+        if !off.is_empty() {
+            self.tell(format!(
+                "\"{}\" uses {} boxes ({}), and {} not connected, so it was not loaded. Connect {} in the DG-LAB app and load it again.",
+                s.name,
+                all.len(),
+                join_names(&all),
+                join_names(&off) + if off.len() == 1 { " is" } else { " are" },
+                if off.len() == 1 { "it" } else { "them" },
+            ));
+            return;
+        }
         for l in self.lanes() {
             self.cancel_override(l, false);
         }
         self.session_stop();
-        self.apply_saved_box(0, &s.a, &s.b);
-        for sb in &s.boxes {
-            match self.boxes.iter().position(|x| x.key == sb.key) {
-                Some(b) => self.apply_saved_box(b, &sb.a, &sb.b),
-                None => warn!("the session has {} ({}), which this program does not know; skipping it", sb.name, sb.key),
+        for (key, _, a, b) in &entries {
+            match self.boxes.iter().position(|x| x.key == *key) {
+                Some(bi) => self.apply_saved_box(bi, a, b),
+                None => warn!("the session has box {key}, which this program does not have; skipping it"),
             }
         }
         self.session.length_s = s.length.min(MAX_SESSION_SECS);
@@ -2013,6 +2107,7 @@ impl Engine {
             a: ch(Lane { b: 0, ch: Ch::A }),
             b: ch(Lane { b: 0, ch: Ch::B }),
             session: crate::store::WsSession { length: self.session.length_s, name: self.session.name.clone() },
+            next_box: self.next_box_no,
             boxes,
         }
     }
@@ -2054,9 +2149,7 @@ impl Engine {
             now.mode != s.mode || now.items != s.items || (s.base.is_some() && now.base.is_some() && now.base != s.base)
         };
         saved.length != self.session.length_s
-            || channel_differs(0, Ch::A, &saved.a)
-            || channel_differs(0, Ch::B, &saved.b)
-            || saved.boxes.iter().any(|sb| self.boxes.iter().position(|x| x.key == sb.key).is_some_and(|b| channel_differs(b, Ch::A, &sb.a) || channel_differs(b, Ch::B, &sb.b)))
+            || self.session_entries(saved).iter().any(|(key, _, a, b)| self.boxes.iter().position(|x| x.key == *key).is_some_and(|bi| channel_differs(bi, Ch::A, a) || channel_differs(bi, Ch::B, b)))
     }
 
     // ---------- after every message ----------
@@ -2115,7 +2208,7 @@ impl Engine {
             "sessions": self.library.sessions.iter().map(|s| {
                 let ch = |c: &SavedChannel| json!({ "mode": c.mode, "items": entries(&c.items), "base": c.base });
                 json!({
-                    "name": s.name, "length": s.length, "A": ch(&s.a), "B": ch(&s.b),
+                    "name": s.name, "length": s.length, "box": s.box_key.clone().unwrap_or_else(|| self.boxes[0].key.clone()), "A": ch(&s.a), "B": ch(&s.b),
                     "boxes": s.boxes.iter().map(|b| json!({ "key": b.key, "name": b.name, "A": ch(&b.a), "B": ch(&b.b) })).collect::<Vec<_>>(),
                 })
             }).collect::<Vec<_>>(),
@@ -2138,6 +2231,7 @@ impl Engine {
                 "pairing": { "url": url, "qr": format!("/api/qr.svg?tid={tid}"), "controllerId": tid, "iface": self.pairing.iface, "ip": self.pairing.ip },
                 "app": { "clientId": self.clients.first().map_or("", |c| c.id.as_str()), "ping": self.ping_json() },
                 "buttons": self.cfg.buttons,
+                "notice": self.notice.as_ref().map(|n| json!({ "seq": n.seq, "text": n.text })),
                 "phone": { "press": self.press.as_ref().map(|p| json!({ "seq": p.seq, "button": p.button, "text": p.text, "ok": p.ok })) },
                 "device": self.device_json(0),
                 "limits": { "ceiling": self.max(), "hardware": HARDWARE_MAX },
@@ -2232,6 +2326,8 @@ impl Engine {
         json!({
             "name": self.session.name, "dirty": self.session.dirty, "length": self.session.length_s,
             "status": self.session.status.name(), "elapsed": self.session.elapsed_ms as f64 / 1000.0,
+            // whether the saved copy holds levels; false for a session saved before they were kept, null when it is not saved
+            "levels": self.session.name.as_ref().and_then(|n| self.library.sessions.find(n)).map(SavedSession::has_levels),
         })
     }
 
@@ -2277,6 +2373,15 @@ impl Engine {
     /// Total length of a channel's playlist, for tests and diagnostics.
     pub fn playlist_total_ms(&self, ch: Ch) -> u64 {
         self.lists[Lane { b: 0, ch }].total_ms()
+    }
+}
+
+/// "Box 1", "Box 1 and Box 2", "Box 1, Box 2 and Box 3".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {}", init.join(", "), last),
     }
 }
 

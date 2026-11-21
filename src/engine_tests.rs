@@ -914,9 +914,16 @@ fn a_session_saved_without_levels_leaves_the_levels_alone() {
     s.e.library = library;
     s.ui("intensity", json!({ "ch": "A", "target": 33 }));
     s.ui("loadSession", json!({ "name": "Old" }));
+    assert_eq!(s.state()["session"]["levels"], false, "the page is told this session holds no levels");
     assert_eq!(s.state()["channels"]["A"]["base"], 33, "no level in the file, so the level stays");
     assert_eq!(s.state()["session"]["dirty"], false, "and a level it does not have cannot make it edited");
     assert_eq!(s.state()["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    // saving it again, with the levels now set, keeps them
+    s.ui("saveSession", json!({ "name": "Old" }));
+    assert_eq!(s.state()["session"]["levels"], true);
+    s.ui("intensity", json!({ "ch": "A", "target": 5 }));
+    s.ui("loadSession", json!({ "name": "Old" }));
+    assert_eq!(s.state()["channels"]["A"]["base"], 33, "and now loading it sets them");
 }
 
 #[test]

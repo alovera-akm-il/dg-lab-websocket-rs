@@ -692,6 +692,19 @@ def cmd_boxes(con, args):
     return EXIT_OK
 
 
+def cmd_forget(con, args):
+    boxes = con.state.get("boxes") or []
+    keys = [b["key"] for b in boxes]
+    if args.key not in keys:
+        raise Usage("there is no box %r. %s" % (args.key, ("The boxes are: %s." % ", ".join(keys)) if keys else "This server does not report boxes."))
+    box = next(b for b in boxes if b["key"] == args.key)
+    if box["connected"]:
+        raise Refused("%s is connected, so it cannot be removed: it would only come back. Disconnect it in the DG-LAB app first. Nothing was sent." % box["name"])
+    r = Result()
+    ok = r.done(con, "forgetBox", {"box": args.key}, lambda s: args.key not in [b["key"] for b in s.get("boxes") or []], "Forgot %s. Its name, ID and playlists are removed; a saved session that uses it can no longer be loaded." % box["name"])
+    return EXIT_OK if ok else EXIT_FAILED
+
+
 def cmd_rename(con, args):
     keys = [b["key"] for b in con.state.get("boxes") or []]
     if args.key not in keys:
@@ -871,11 +884,43 @@ def cmd_waveforms(con, args):
 
 # ---- saved playlists, sessions and presets ----
 
+def join_names(names):
+    return names[0] if len(names) < 2 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def session_needs(con, saved):
+    """Why a saved session cannot be loaded now, or "". It uses the boxes that have something to play in it. One the program
+    no longer has (it was forgotten) always stops it; with more than one box used, every one must also be connected."""
+    boxes = {b["key"]: b for b in con.state.get("boxes") or []}
+    first = saved.get("box") or (next(iter(boxes)) if boxes else "box-1")
+    entries = [(first, saved)] + [(x["key"], x) for x in saved.get("boxes") or []]
+    def name(key, entry):
+        return boxes[key]["name"] if key in boxes else entry.get("name", key)
+    used = [(k, name(k, e)) for k, e in entries if e["A"]["items"] or e["B"]["items"]]
+    if boxes:
+        gone = [n for k, n in used if k not in boxes]
+        off = [n for k, n in used if k in boxes and not boxes[k]["connected"]] if len(used) >= 2 else []
+    else:                                            # a server that knows of one box
+        gone, off = [], []
+    if gone:
+        return "\"%s\" uses %s, which this program no longer has. It was not loaded." % (saved["name"], join_names(gone))
+    if off:
+        return "\"%s\" uses %d boxes (%s), and %s %s not connected, so it was not loaded. Connect %s in the DG-LAB app and load it again." % (
+            saved["name"], len(used), join_names([n for _, n in used]), join_names(off), "is" if len(off) == 1 else "are", "it" if len(off) == 1 else "them")
+    return ""
+
+
 def describe_session(x):
     """What a saved session holds: each channel's items and base level, box by box."""
     def chans(b):
         return ", ".join("%s %d item%s%s" % (c, len(b[c]["items"]), "" if len(b[c]["items"]) == 1 else "s", (" at level %d" % b[c]["base"]) if b[c].get("base") is not None else "") for c in "AB")
     return "; ".join([chans(x)] + ["%s: %s" % (b["name"], chans(b)) for b in x.get("boxes") or []])
+
+
+def session_holds_levels(saved):
+    """Whether a saved session has any base level. One saved before levels were kept has none."""
+    entries = [saved] + list(saved.get("boxes") or [])
+    return any(e[c].get("base") is not None for e in entries for c in "AB")
 
 
 def session_levels(con, saved):
@@ -909,7 +954,8 @@ def cmd_saved(con, args):
         print("  (none)")
     print("Sessions:")
     for x in sv["sessions"] or []:
-        print("  %-24s %s, %s" % (x["name"], fmt_len(x["length"]), describe_session(x)))
+        need = session_needs(con, x)
+        print("  %-24s %s, %s%s%s" % (x["name"], fmt_len(x["length"]), describe_session(x), "" if session_holds_levels(x) else "   [no levels saved: save it again to keep them]", "   [cannot be loaded now: %s]" % need.split(" It was not loaded.")[0].split(", so it was not loaded.")[0].replace("\"%s\" " % x["name"], "") if need else ""))
     if not sv["sessions"]:
         print("  (none)")
     print("Override presets:")
@@ -988,10 +1034,15 @@ def cmd_session(con, args):
             if name is None:
                 raise Refused("no saved session called \"%s\". Saved: %s" % (args.value, ", ".join(names) or "(none)"))
             saved = next(x for x in con.state["saved"]["sessions"] if x["name"] == name)
+            need = session_needs(con, saved)
+            if need:
+                raise Refused(need + " Nothing was sent.")
             for what, before, after in session_levels(con, saved):
                 guard_raise(args, "Loading \"%s\" would set %s to %d, and it" % (name, what, after), after - before)
+            holds = session_holds_levels(saved)
             r.done(con, "loadSession", {"name": name}, lambda s: s["session"]["name"] == name and s["session"]["status"] == "stopped",
-                   "Loaded the session \"%s\": the base levels, playlists and length are set. It is stopped: use `session start` to run it." % name, settle=0.35)
+                   ("Loaded the session \"%s\": the base levels, playlists and length are set. It is stopped: use `session start` to run it." % name) if holds else
+                   ("Loaded the session \"%s\": the playlists and length are set. It holds no levels (it was saved before levels were kept), so the levels are as they were: set them, then `session save \"%s\"` to keep them. It is stopped: use `session start` to run it." % (name, name)), settle=0.35)
     return EXIT_OK if r.ok else EXIT_FAILED
 
 
@@ -1241,6 +1292,8 @@ def build_parser():
     sp.add_argument("--json", action="store_true", help="print them as JSON")
     sp = add("boxes", cmd_boxes, "list the boxes: key, name, type, whether connected, the ID the app gave it, levels")
     sp.add_argument("--json", action="store_true", help="print them as JSON")
+    sp = add("forget", cmd_forget, "remove a box that is not connected, with its playlists (a box is added when it connects to the app)")
+    sp.add_argument("key", help="the box's key, such as box-2 (see `boxes`)")
     sp = add("rename", cmd_rename, "give a box a name, for example `rename box-2 Left leg`")
     sp.add_argument("key", help="the box's key, such as box-2 (see `boxes`)")
     sp.add_argument("name", nargs="+", help="the new name")

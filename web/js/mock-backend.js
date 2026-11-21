@@ -9,7 +9,7 @@
  *   - Each channel (A, B) has a base level, set by the person.
  *   - Each channel has its own playlist. Items carry a level *relative to the base*, so the output while an item
  *     plays is clamp(base + item.level, 0, ceiling). Playlists run once, loop, or shuffle.
- *   - A session runs both playlists for a length (or until stopped). It saves the item levels, never the base level.
+ *   - A session runs both playlists for a length (or until stopped). It saves the item levels and, per channel, the base level.
  *   - A channel can run an override on top of all that: it holds the playlist and temporarily adds or removes an
  *     amount (+ or -) from the channel's level, then hands the channel back.
  *   - Settings (the max intensity) and UI preferences live in config.json; saved playlists, sessions and override

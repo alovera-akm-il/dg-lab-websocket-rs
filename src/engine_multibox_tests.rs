@@ -481,24 +481,53 @@ fn a_session_holds_every_box_and_loading_it_sets_each_one() {
     assert!(m.frames("slot-a", 0).is_empty() && m.frames("slot-b", 0).is_empty(), "loading plays nothing");
 }
 
+/// Rewrites a saved session file, then makes the engine read it again.
+fn edit_session(m: &mut Multi, file: &str, f: impl FnOnce(&mut Value)) {
+    let path = m.e.dir.file(&format!("sessions/{file}.json"));
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    f(&mut v);
+    std::fs::write(&path, v.to_string()).unwrap();
+    let (library, _) = Library::load(&m.e.dir, &m.e.saved.library);
+    m.e.library = library;
+}
+
+fn notice(m: &Multi) -> String {
+    m.state()["notice"]["text"].as_str().unwrap_or("").to_string()
+}
+
 #[test]
-fn a_box_in_a_session_that_the_program_does_not_know_is_skipped() {
+fn a_session_that_uses_a_box_the_program_no_longer_has_is_refused_and_says_so() {
     let mut m = Multi::pair();
     m.add("box-1", "A", "TIDE", 60);
     m.add("box-2", "A", "BUBBLE", 45);
     m.ui("saveSession", json!({ "name": "Many" }));
-    let path = m.e.dir.file("sessions/many.json");
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let mut extra = file["boxes"][0].clone();
-    extra["key"] = "box-7".into();
-    file["boxes"].as_array_mut().unwrap().push(extra);
-    std::fs::write(&path, file.to_string()).unwrap();
-    let (library, _) = Library::load(&m.e.dir, &m.e.saved.library);
-    m.e.library = library;
+    edit_session(&mut m, "many", |v| {
+        let mut extra = v["boxes"][0].clone();
+        extra["key"] = "box-7".into();
+        extra["name"] = "Box 7".into();
+        v["boxes"].as_array_mut().unwrap().push(extra);
+    });
     m.ui("clear", json!({ "box": "all" }));
     m.ui("loadSession", json!({ "name": "Many" }));
     assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2, "no box was made for the unknown one");
-    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"][0]["wf"], "BUBBLE");
+    assert!(notice(&m).contains("Box 7") && notice(&m).contains("no longer has"), "{}", notice(&m));
+    assert!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().is_empty(), "nothing was loaded");
+}
+
+#[test]
+fn an_unknown_box_with_nothing_to_play_in_a_session_is_just_skipped() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.ui("saveSession", json!({ "name": "One" }));
+    edit_session(&mut m, "one", |v| {
+        let mut extra = v["boxes"][0].clone();
+        extra["key"] = "box-7".into();
+        v["boxes"].as_array_mut().unwrap().push(extra);
+    });
+    m.ui("clear", json!({ "box": "all" }));
+    m.ui("loadSession", json!({ "name": "One" }));
+    assert_eq!(notice(&m), "");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -512,5 +541,174 @@ fn a_box_that_is_not_connected_keeps_its_level_when_a_session_loads() {
     m.ui("loadSession", json!({ "name": "Two" }));
     assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "its playlist still loads");
     assert_eq!(m.state()["boxes"][1]["channels"]["A"]["base"], 20, "but the saved 50 is not put on a box that is not there");
+}
+
+#[test]
+fn a_session_that_uses_several_boxes_cannot_be_loaded_with_only_one_connected() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "BUBBLE", 45);
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 30 }));
+    m.ui("saveSession", json!({ "name": "Both" }));
+    m.ui("clear", json!({ "box": "all" }));
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 5 }));
+    m.set_present("slot-b", false);
+    m.ui("loadSession", json!({ "name": "Both" }));
+    let n = notice(&m);
+    assert!(n.contains("uses 2 boxes") && n.contains("Box 1 and Box 2") && n.contains("Box 2 is not connected"), "{n}");
+    let s = m.state();
+    assert_eq!(s["boxes"][0]["channels"]["A"]["base"], 5, "no level was changed");
+    assert!(s["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().is_empty(), "and no playlist was loaded");
+    assert_eq!(s["session"]["dirty"], true, "the session is still the edited one it was: nothing was replaced");
+    // with the second box back it loads
+    m.set_present("slot-b", true);
+    m.ui("loadSession", json!({ "name": "Both" }));
+    assert_eq!(m.state()["boxes"][0]["channels"]["A"]["base"], 30);
+    assert_eq!(m.state()["boxes"][1]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_session_that_uses_one_box_loads_whatever_else_is_connected_or_not() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.ui("saveSession", json!({ "name": "Solo" }));
+    m.ui("clear", json!({ "box": "all" }));
+    m.set_present("slot-b", false);
+    m.ui("loadSession", json!({ "name": "Solo" }));
+    assert_eq!(notice(&m), "");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    // and while nothing at all is connected, to get a playlist ready
+    m.ui("clear", json!({ "box": "all" }));
+    m.set_present("slot-a", false);
+    m.ui("loadSession", json!({ "name": "Solo" }));
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_session_with_several_boxes_wants_them_all_even_with_none_connected() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "B", "CLIMB", 30);
+    m.ui("saveSession", json!({ "name": "Both" }));
+    m.ui("clear", json!({ "box": "all" }));
+    m.set_present("slot-a", false);
+    m.set_present("slot-b", false);
+    m.ui("loadSession", json!({ "name": "Both" }));
+    assert!(notice(&m).contains("Box 1 and Box 2 are not connected"), "{}", notice(&m));
+}
+
+#[test]
+fn a_session_saved_before_boxes_had_keys_loads_onto_the_first_box() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.ui("saveSession", json!({ "name": "Old" }));
+    edit_session(&mut m, "old", |v| {
+        v.as_object_mut().unwrap().remove("box_key");
+        v.as_object_mut().unwrap().remove("boxes");
+    });
+    m.ui("clear", json!({ "box": "all" }));
+    m.ui("loadSession", json!({ "name": "Old" }));
+    assert_eq!(notice(&m), "");
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_connected_box_cannot_be_forgotten_and_the_page_is_told_why() {
+    let mut m = Multi::pair();
+    m.ui("forgetBox", json!({ "box": "box-2" }));
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2);
+    assert!(notice(&m).contains("Box 2 is connected"), "{}", notice(&m));
+}
+
+#[test]
+fn a_box_that_is_not_connected_can_be_forgotten_with_its_playlists() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "B", "CLIMB", 30);
+    m.set_present("slot-b", false);
+    m.ui("forgetBox", json!({ "box": "box-2" }));
+    assert_eq!(tidy(&m), ["box-1"]);
+    assert_eq!(m.state()["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().len(), 1, "the other box is untouched");
+    let m = m.restarted();
+    assert_eq!(tidy(&m), ["box-1"], "and it stays forgotten after a restart");
+}
+
+#[test]
+fn forgetting_the_first_box_moves_the_others_up_and_everything_still_reaches_the_right_box() {
+    let mut m = Multi::pair();
+    m.add("box-2", "A", "TIDE", 60);
+    m.set_present("slot-a", false);
+    m.ui("forgetBox", json!({ "box": "box-1" }));
+    assert_eq!(tidy(&m), ["box-2"]);
+    let s = m.state();
+    assert_eq!(s["device"]["slotId"], "slot-b", "the top level is now the box that was second");
+    assert_eq!(s["playlists"]["A"]["items"].as_array().unwrap().len(), 1);
+    // a command with no box goes to the box that is now first, and its level steps reach the right device
+    m.ui("intensity", json!({ "ch": "A", "target": 33 }));
+    m.run(2000);
+    assert_eq!(m.devs[1].levels[0], 33);
+    assert_eq!(m.devs[0].levels[0], 10, "the forgotten box's device was not touched");
+    m.ui("play", json!({ "ch": "A" }));
+    m.run(1500);
+    assert!(!m.frames("slot-b", 0).is_empty() && m.frames("slot-a", 0).is_empty());
+}
+
+#[test]
+fn a_step_in_flight_for_a_later_box_survives_an_earlier_box_being_forgotten() {
+    let mut m = Multi::pair();
+    m.set_present("slot-a", false);
+    // box 2 has a level step waiting for its answer when box 1 is removed
+    m.ui("intensity", json!({ "box": "box-2", "ch": "A", "target": 60 }));
+    m.e.tick(m.now + Duration::from_millis(100));
+    m.ui("forgetBox", json!({ "box": "box-1" }));
+    m.run(3000);
+    assert_eq!(m.devs[1].levels[0], 60);
+}
+
+#[test]
+fn the_last_box_is_made_new_not_removed_and_takes_the_next_box_that_connects() {
+    let mut m = Multi::new(vec![Dev { app: "app1", slot: "slot-a", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] }]);
+    m.connect();
+    m.add("box-1", "A", "TIDE", 60);
+    m.set_present("slot-a", false);
+    m.ui("forgetBox", json!({ "box": "box-1" }));
+    let s = m.state();
+    assert_eq!(s["boxes"].as_array().unwrap().len(), 1);
+    assert_eq!(s["boxes"][0]["key"], "box-2", "a new key, not the forgotten one's");
+    assert!(s["boxes"][0]["playlists"]["A"]["items"].as_array().unwrap().is_empty());
+    assert_eq!(s["boxes"][0]["ids"], json!([]));
+    // a different box connects and takes it
+    m.devs.push(Dev { app: "app1", slot: "slot-new", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] });
+    m.event("app1", json!({ "t": "ev", "ev": "devices.snapshot", "devices": [m.device(1)] }));
+    assert_eq!(tidy(&m), ["box-2"]);
+    assert_eq!(m.state()["boxes"][0]["connected"], true);
+}
+
+#[test]
+fn a_forgotten_boxs_key_is_never_given_to_another_box_even_after_a_restart() {
+    let mut m = Multi::pair();
+    m.set_present("slot-b", false);
+    m.ui("forgetBox", json!({ "box": "box-2" }));
+    let mut m = m.restarted();
+    m.devs.truncate(1);
+    m.devs.push(Dev { app: "app1", slot: "slot-c", kind: "COYOTE_030", levels: [0, 0], present: true, caps: [None, None] });
+    m.connect();
+    assert_eq!(tidy(&m), ["box-1", "box-3"], "box-2 stays retired");
+}
+
+#[test]
+fn a_session_does_not_find_a_forgotten_box_in_a_new_one() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "A", "BUBBLE", 45);
+    m.ui("saveSession", json!({ "name": "Both" }));
+    m.set_present("slot-b", false);
+    m.ui("forgetBox", json!({ "box": "box-2" }));
+    m.devs[1].slot = "slot-c";
+    m.devs[1].present = true;
+    m.event("app1", json!({ "t": "ev", "ev": "devices.snapshot", "devices": [m.device(0), m.device(1)] }));
+    assert_eq!(tidy(&m), ["box-1", "box-3"]);
+    m.ui("loadSession", json!({ "name": "Both" }));
+    assert!(notice(&m).contains("no longer has") && notice(&m).contains("Box 2"), "{}", notice(&m));
 }
 

@@ -187,7 +187,7 @@ A session runs both playlists together for a set length, or until stopped. The c
 | `session pause` | Pause both. |
 | `session stop` | Stop both and rewind the clock. |
 | `session length <T>` | Set the length, for example `session length 45m` or `session length off`. |
-| `session save <name>` / `session load <name>` | Save the session: for every channel of every box, the base level, the playlist and its play order, and the length. Or load one: it sets all of those and stays stopped. A load that raises a level by more than 30 needs `--yes`. With one box a session holds its two channels; with more, each box's. |
+| `session save <name>` / `session load <name>` | Save the session: for every channel of every box, the base level, the playlist and its play order, and the length. Or load one: it sets all of those and stays stopped. A load that raises a level by more than 30 needs `--yes`. With one box a session holds its two channels; with more, each box's. A session saved before levels were kept holds none: `saved` marks it "no levels saved", `session load` says the levels were left as they were, and `session save <same name>` after setting them adds the levels. **A session that uses more than one box is refused unless every one of those boxes is connected** (it says which is missing and sends nothing); `saved` marks such sessions. |
 | `session status` | Name, state and clock. |
 | `delete session <name>` | Delete a saved session. |
 
@@ -262,6 +262,7 @@ When the app shows more than one box (a Coyote 3.0 and a 2.0, for example), each
 ```bash
 dgctl.py boxes                         # key, name, type, connected or not, the ID the app gave it, levels
 dgctl.py rename box-2 Left leg         # names are kept when the program restarts
+dgctl.py forget box-2                  # remove a box that is not connected, with its playlists
 dgctl.py --box box-2 level A 20        # --box says which box a command is for (before or after the command name)
 dgctl.py level B 15 --box box-2
 dgctl.py --box box-2 add A tide 1:00
@@ -269,6 +270,8 @@ dgctl.py --box all play                # every box, for the commands that name a
 dgctl.py stop --box box-2              # stop that box only; the others carry on
 dgctl.py stop                          # stop every box
 ```
+
+A box is **added** when it connects to the DG-LAB app, and **removed** with `forget` once it is not connected. A connected box cannot be forgotten (it would only come back): `forget` says so and sends nothing, and you disconnect it in the app first. The first box is whichever is first in `boxes`, so forgetting the first one makes the next one the first. Keys (`box-2`) are never reused.
 
 Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the session commands (`session start`, `pause`, `stop`) and `max` are about everything, not one box. Saved sessions and the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
 
@@ -282,6 +285,7 @@ Each action in the page and the command that does it:
 | Stop one box (the Stop on a box's card) | `stop --box <key>` |
 | Which box the playlists, session tiles and override are showing | `--box <key>` |
 | Name a box (Settings) | `rename <key> <name>`; `boxes` lists them |
+| Forget a box that is not connected (Settings) | `forget <key>` |
 | Channel level (slider, fields, +/-) | `level` |
 | Play, pause, stop (rewind), next, previous, click an item to jump | `play`, `pause`, `halt`, `next`, `prev`, `jump` |
 | Play once / loop / shuffle | `mode` |
