@@ -102,7 +102,7 @@ Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override
 | Command | What it does |
 | --- | --- |
 | `detect` (or `--detect`) | The devices the apps report as connected over Bluetooth, one line each. Sends nothing; exits 1 if there are none. `detect --json` prints them as JSON. See [Finding out what is connected](#finding-out-what-is-connected). |
-| `status` | The box, how quickly the app answers (or "not responding for N s"), max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
+| `status` | The box (with more than one, a `Boxes` line listing them and a `Showing` line saying which one the rest is about), how quickly the app answers (or "not responding for N s"), max, each channel (base, output, the box's circuit status, what is playing), overrides and the session. `--full` also lists every playlist item. `--json` prints the server's whole state as JSON. |
 | `watch` | Live one-line progress that refreshes until Ctrl-C. Piped, it prints a new line when something changes. |
 | `playlist [A\|B\|both]` | The items of a playlist with the level each one outputs. `>` marks the one playing. |
 | `waveforms` | The 24 built-in waveforms (id, name, how long one repeat is). |
@@ -179,17 +179,27 @@ Playlist commands take a channel, and default to `both`.
 
 ### Sessions
 
-A session runs both playlists together for a set length, or until stopped. The clock pauses while an override holds a channel that is the only thing playing.
+A session runs every playlist on every box together for a set length, or until stopped. The clock pauses while an override holds a channel that is the only thing playing.
 
 | Command | What it does |
 | --- | --- |
-| `session start` | Start (or resume) both playlists and the clock. Needs the box. |
-| `session pause` | Pause both. |
-| `session stop` | Stop both and rewind the clock. |
+| `session start` | Start (or resume) every playlist and the clock. Needs a box. |
+| `session pause` | Pause every playlist. |
+| `session stop` | Stop every playlist and rewind the clock. |
 | `session length <T>` | Set the length, for example `session length 45m` or `session length off`. |
 | `session save <name>` / `session load <name>` | Save the session: for every channel of every box, the base level, the playlist and its play order, and the length. Or load one: it sets all of those and stays stopped. A load that raises a level by more than 30 needs `--yes`. With one box a session holds its two channels; with more, each box's. A session saved before levels were kept holds none: `saved` marks it "no levels saved", `session load` says the levels were left as they were, and `session save <same name>` after setting them adds the levels. **A session that uses more than one box is refused unless every one of those boxes is connected** (it says which is missing and sends nothing); `saved` marks such sessions. |
+| `session clear` | Clear the loaded content: playback stops, every playlist on every box is emptied, overrides are cancelled, and no session is loaded any more. Base levels and the session length are left as they are, and nothing saved is deleted. |
 | `session status` | Name, state and clock. |
 | `delete session <name>` | Delete a saved session. |
+
+**What a saved session holds.** For every channel of every box that was connected when you saved it: the base level, the playlist and its play order. Plus the session length. `--box` does not matter to a session: it is always every box. A session saved before levels were kept holds none: `saved` marks it `no levels saved`, `session load` says the levels were left as they were, and `session save <same name>` after setting them adds the levels.
+
+**Loading.**
+- It sets the playlists, the length and the levels, and starts nothing. Each level is held to the channel's limit. If that would raise a level by more than 30 it is refused without `--yes`, and the message says which channel and from what to what.
+- **A session that uses more than one box needs all of them connected.** It uses the boxes that have something to play in it. If one is not connected (or was forgotten), the load is refused with a message such as `"Evening" uses 2 boxes (Box 1 and Box 2), and Box 2 is not connected, so it was not loaded`, and nothing is changed. A session that uses one box loads whatever else is connected, and even with nothing connected, to get a playlist ready. `saved` marks the ones that cannot be loaded now.
+- A session finds its boxes by their keys, so a box you forgot is not replaced by a new one in an old session: set the new box up and save the session again.
+
+**Clearing.** `session clear` is the opposite of loading: playback stops, every playlist on every box is emptied, overrides are cancelled and no session is loaded any more. Base levels and the length stay, and nothing saved is deleted. It asks nothing, because it is a command you typed; the page asks first when the content is unsaved.
 
 ### Overrides
 
@@ -273,7 +283,7 @@ dgctl.py stop                          # stop every box
 
 A box is **added** when it connects to the DG-LAB app, and **removed** with `forget` once it is not connected. A connected box cannot be forgotten (it would only come back): `forget` says so and sends nothing, and you disconnect it in the app first. The first box is whichever is first in `boxes`, so forgetting the first one makes the next one the first. Keys (`box-2`) are never reused.
 
-Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the session commands (`session start`, `pause`, `stop`) and `max` are about everything, not one box. Saved sessions and the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
+Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the `session` commands (start, pause, stop, save, load, clear) and `max` are about everything, not one box. Only the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
 
 ## Everything the page can do
 
@@ -296,6 +306,7 @@ Each action in the page and the command that does it:
 | Save, load and delete a playlist | `save`, `load`, `delete playlist` |
 | Session start, pause, stop | `session start`, `session pause`, `session stop` |
 | Session length | `session length` |
+| Clear the session (the Clear button beside Saved sessions) | `session clear` |
 | Save, load and delete a session | `session save`, `session load`, `delete session` |
 | Override: send, cancel | `override`, `override-cancel` |
 | Override presets: save, delete, use | `preset save`, `delete preset`, `preset run` |
@@ -354,10 +365,19 @@ Notes for scripts:
 | `Sent, but the server's state did not change as expected.` | The server did not apply it. Run `status`, and check the server's terminal or its log in `~/.logs/dg-lab-websocket/`. Try a longer `--timeout` if the box is slow to answer. |
 | `would raise the level by N at once ... --yes` | The safety check on big raises. Check the number. |
 | A level looks lower than you set | The box has its own soft limit, or the max intensity is lower. `status` shows both. |
+| `there is no box 'box-9'. The boxes are: box-1, box-2.` | `--box`, `rename` or `forget` was given a key that does not exist. `boxes` lists them. |
+| `This server does not report boxes.` | An older server that knows of one box. Everything works without `--box`. |
+| `Box 2 is connected, so it cannot be removed ... Nothing was sent.` | `forget` only removes a box that is not connected, because a connected one would come back. Disconnect it in the DG-LAB app first. |
+| `"X" uses 2 boxes (...), and Box 2 is not connected, so it was not loaded.` | A session that uses several boxes needs all of them connected. Connect the missing one in the app and load it again. |
+| `"X" uses Box 2, which this program no longer has.` | The box was forgotten. Set up the replacement and save the session again. |
+| `Loaded ... It holds no levels` / `[no levels saved ...]` in `saved` | A session saved before levels were kept. Set the levels, then `session save "<name>"`. |
+| `No devices connected (no app is connected).` | `--detect` found nothing: the app is not paired, or (`the app is connected, but no device is connected to it over Bluetooth`) the box is off or not connected to the app. Exit code 1. |
 
 ## How it works
 
 The page and `dgctl.py` use the same interface: a WebSocket at `/ui/ws` on the server. The server pushes its whole state when anything changes (and small clock ticks), and accepts commands as `{"cmd": ..., "arg": {...}}`. `dgctl.py` connects, waits for the first state, sends your command, then reads updates until the state satisfies what the command should have caused, or the timeout passes. It does not drive the box itself; the server's engine does, so it behaves exactly as if you had used the page.
+
+With more than one box the state has a `boxes` list as well, and `dgctl.py` points the single-box fields (`channels`, `playlists`, `overrides`, `device`) at the box you chose (the first, unless `--box` names another), so every command's check reads that box; `--box` is also added to the commands about a playlist, a channel or an override. `--detect` reads the state's `devices` list, which has every device the apps report as connected, driven or not.
 
 The WebSocket client is about 100 lines of the standard library (RFC 6455: handshake check, masked frames, ping and pong, close, frames that arrive in pieces). The waveform list comes from `GET /data/waveforms.json`.
 
@@ -367,4 +387,4 @@ The WebSocket client is about 100 lines of the standard library (RFC 6455: hands
 python3 scripts/test_dgctl.py
 ```
 
-They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent.
+They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent. They also cover `--detect` and `detect --json` (with devices, with none, and against a server that does not list them), forgetting a box (and refusing a connected one), sessions that hold every box's levels and playlists, the refusal of a multi-box session when a box is missing or was forgotten, the `--yes` check on a load that raises a level a lot, sessions without levels, and `session clear`. 65 tests.

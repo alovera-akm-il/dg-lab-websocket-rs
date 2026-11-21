@@ -117,6 +117,9 @@ enum Command {
     SessionPause {},
     SessionStop {},
     SessionLength { length: u32 },
+    /// Empties every playlist on every box, ends the session, cancels overrides and forgets which session was loaded. Levels and the
+    /// session length are left as they are.
+    ClearSession {},
     Override { ch: Option<ChSel>, delta: i32, dur: u32, wf: String, every: Option<u32>, times: Option<u32>, #[serde(rename = "box")] bx: Option<String> },
     CancelOverride { ch: Option<ChSel>, #[serde(rename = "box")] bx: Option<String> },
     Intensity { ch: Ch, target: u32, #[serde(rename = "box")] bx: Option<String> },
@@ -1654,6 +1657,7 @@ impl Engine {
             Command::SessionStart {} => self.session_start(),
             Command::SessionPause {} => self.session_pause(),
             Command::SessionStop {} => self.session_stop(),
+            Command::ClearSession {} => self.clear_session(),
             Command::SessionLength { length } => {
                 self.session.length_s = length.min(MAX_SESSION_SECS);
                 self.ws_dirty = true;
@@ -1932,6 +1936,23 @@ impl Engine {
         for l in self.lanes() {
             self.pause(l);
         }
+    }
+
+    /// Starts again with nothing loaded: playback stops (and each box's queue is cleared), every playlist is emptied, overrides are
+    /// cancelled, and the session is no longer "the saved session X". Saved files are not touched, and neither are base levels,
+    /// which belong to the boxes, or the session length.
+    fn clear_session(&mut self) {
+        for l in self.lanes() {
+            self.cancel_override(l, false);
+        }
+        self.session_stop();
+        for l in self.lanes() {
+            self.lists[l].items.clear();
+            self.halt(l);
+            self.lists[l].name = None;
+        }
+        self.session.name = None;
+        self.session.dirty = false;
     }
 
     fn session_stop(&mut self) {

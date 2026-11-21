@@ -87,7 +87,7 @@ This drives a device that delivers electric current to a body. Read this once.
 
 - **Stop is always on screen** (red, top right, also the `Esc` key). It clears both channels' queues on the box, sets both channels to 0 and cancels everything. If the page has lost its connection to the server it says so and does not pretend the command was sent.
 - **The server clamps every level** to 0 and the max intensity, and for each channel to the limit the app reports for it (`intensityMax`, from the app's comfort and absolute limits), whichever is lower. The page is never trusted. The box also has its own soft limit, which Bluetooth sets and V4 does not report; the lowest of them applies.
-- **Base levels are saved only in a session, and only when you load one.** Starting the program, connecting the box or loading a playlist never changes the output. When the box connects, its current level is adopted as the base, and a turn of the wheel on the box is adopted too, never fought. A **saved session** keeps, for every channel of every connected box, the base level, the playlist and its play order, and the session length. **Loading it sets all of those**, so the box's level is steered to the saved one at once; it is held to each channel's limit (the max intensity, or the app's own limit if lower), and nothing plays until you start the session. The page asks first if a load would raise a level by more than 30 (as `dgctl.py` does with `--yes`), or throw away work that is not saved. A box that is not connected when you save has no level kept for it, and one that is not connected when you load gets its playlists but no level. Sessions saved before levels were kept load their playlists and length and leave the levels alone; the list marks them "No levels saved", loading one says so, and once you have set the levels, **Save changes and levels to …** in Saved sessions (or `dgctl.py session save <name>`) adds them.
+- **Base levels are saved only in a session, and only when you load one.** Starting the program, connecting the box or loading a playlist never changes the output. When the box connects, its current level is adopted as the base, and a turn of the wheel on the box is adopted too, never fought. **Clear** in the session panel (or `dgctl.py session clear`) is the opposite of loading: it stops playback, empties every playlist on every box and unloads the session, but leaves the base levels and the length alone and deletes nothing saved (the page asks first if the content is not saved). A **saved session** keeps, for every channel of every connected box, the base level, the playlist and its play order, and the session length. **Loading it sets all of those**, so the box's level is steered to the saved one at once; it is held to each channel's limit (the max intensity, or the app's own limit if lower), and nothing plays until you start the session. The page asks first if a load would raise a level by more than 30 (as `dgctl.py` does with `--yes`), or throw away work that is not saved. A box that is not connected when you save has no level kept for it, and one that is not connected when you load gets its playlists but no level. Sessions saved before levels were kept load their playlists and length and leave the levels alone; the list marks them "No levels saved", loading one says so, and once you have set the levels, **Save changes and levels to …** in Saved sessions (or `dgctl.py session save <name>`) adds them.
 - **There is no password.** Anyone on your Wi-Fi who can reach the port can drive the box. That is a deliberate choice for a private home network; if the machine is reachable from elsewhere (a VPN, for example), think before adding that address to `bind`.
 - **The first time, go slowly.** The things only the box can answer are listed below. Try overrides at a small change first.
 
@@ -120,6 +120,35 @@ python3 scripts/dgctl.py stop
 ```
 
 It refuses to send anything the box cannot act on, and a single command cannot raise a level by more than 30 without `--yes`. The manual is [scripts/README.md](scripts/README.md) (or `dgctl.py manual`).
+
+## Running it as a service
+
+To have the console running all the time, as a systemd **user** service (no root, started at login or at boot, restarted if it ever dies):
+
+```bash
+scripts/service/install.sh              # builds the release program, installs it, starts it
+scripts/service/install.sh --linger     # also start it at boot and keep it running when you are logged out
+```
+
+This puts the program in `~/.local/bin`, writes `~/.config/systemd/user/dg-lab-websocket.service`, enables it and starts it. Your settings, playlists and sessions stay where they always were (`~/.config/dg-lab-websocket/`), so the service and a console you start by hand see the same things. Run the script again after pulling changes to update: it replaces the program and restarts the service. `--help` lists the options (`--port`, `--no-start`, `--no-wait`, `--prefix`, `--name`, `--dry-run`, and `-- <program arguments>` such as `-- --max-intensity 100`).
+
+```bash
+systemctl --user status dg-lab-websocket       # is it running?
+systemctl --user restart dg-lab-websocket
+systemctl --user stop dg-lab-websocket
+journalctl --user -u dg-lab-websocket -f       # what it prints (it also keeps its own rotating log files)
+scripts/service/uninstall.sh                   # stop it and remove the service and the program; keeps your data
+scripts/service/uninstall.sh --purge           # ... and delete settings, sessions and logs too (asks you to type DELETE)
+```
+
+Things to know:
+
+- **One program per port.** If a console is already running on the port (a terminal running `cargo run`, say), the installer says so and leaves the service installed but not started; stop that one, then `systemctl --user start dg-lab-websocket`.
+- **It waits for the Wi-Fi.** The program reads the Wi-Fi address once, when it starts, and puts it in the pairing code. At login or boot the Wi-Fi may not be up yet, so the service first waits (up to 60 seconds, and not at all on a machine with no Wi-Fi) for a wireless interface to have an address, then starts regardless. `--no-wait` turns that off.
+- **Stopping it saves where you left off.** `systemctl stop` sends the program SIGTERM, which it now handles like Ctrl-C: the playlists and boxes are saved first. A crash is restarted after 5 seconds, and a start that keeps failing is given up on after five tries in two minutes instead of looping.
+- **The box is not stopped by the service stopping.** The box carries on with what it already has for a couple of seconds, then goes quiet, and keeps its level. Use Stop on the page (or `dgctl.py stop`) first if you want it at 0.
+- The service runs with `NoNewPrivileges`; the rest of systemd's sandboxing is left off because it needs user namespaces, which some systems restrict.
+- `scripts/service/test_service.sh` tests the scripts in a temporary home with a fake `systemctl`, so it touches nothing on your machine.
 
 ## Trying it without the box
 
@@ -164,7 +193,7 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 | `src/logging.rs` | The rotating log files |
 | `src/protocol.rs`, `src/wave.rs`, `src/model.rs` | Device messages, the 24 waveforms, shared types |
 | `src/sim.rs`, `examples/sim_app.rs` | The simulated app |
-| `scripts/` | `dgctl.py`, the terminal control, with its manual and tests |
+| `scripts/` | `dgctl.py`, the terminal control, with its manual and tests; `service/`, the scripts that install the console as a systemd user service |
 | `web/` | The page: Bootstrap, jQuery and the font are vendored, so it works offline |
 | `docs/` | `DESIGN.md` and `RESEARCH.md` |
 | `mockups/` | Design mockups for things not built yet: the Pawprint button, and several boxes (`multibox.html` pages, and `multibox-live.html`, a working prototype); open the HTML file in a browser |

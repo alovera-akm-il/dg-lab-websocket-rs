@@ -792,6 +792,7 @@
       return (state.multi ? esc(bx.name) + ': ' : '') + 'A has ' + count(bx.playlists.A.items.length) + ', B has ' + count(bx.playlists.B.items.length) + '.';
     }).join(' '));
     $('#sessLen span').text(fmtSessLen(s.length));
+    $('#btnSessClear').prop('disabled', !a && !b && !s.name);   // nothing loaded, nothing to clear
     var label = s.status === 'running' ? 'Pause session' : s.status === 'paused' ? 'Resume session' : 'Start session';
     $('#btnPlay span').text(label);
     $('#btnPlay use').attr('href', s.status === 'running' ? '#i-pause' : '#i-play');
@@ -1090,6 +1091,15 @@
     // session
     $('#btnPlay').on('click', function () { send(sessionRunning() ? 'sessionPause' : 'sessionStart'); });
     $('#btnHalt').on('click', function () { send('sessionStop'); });
+    // Clear: every playlist on every box emptied and the session unloaded. Base levels and the length are left alone.
+    $('#btnSessClear').on('click', function () {
+      var s = state.session, have = state.boxes.some(function (b) { return CHS.some(function (ch) { return b.playlists[ch].items.length; }); });
+      var go = function () { sendThen('clearSession', {}, 'Session cleared: every playlist is empty and nothing is loaded. Levels are as they were.'); };
+      if (have && !(s.name && !s.dirty)) {
+        var lost = s.name ? 'Your edits to ' + s.name + ' have not been saved.' : 'The current playlists are not saved as a session.';
+        askConfirm('Clear the session?', lost + (s.status === 'running' || s.status === 'paused' ? ' The session will stop.' : '') + ' Base levels stay as they are.', 'Clear', go);
+      } else go();
+    });
     $('#sessLen').on('click', 'button', function () { send('sessionLength', { length: stepSess(state.session.length, +$(this).data('dir')) }); });
 
     // base level

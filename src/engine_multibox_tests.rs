@@ -712,3 +712,45 @@ fn a_session_does_not_find_a_forgotten_box_in_a_new_one() {
     assert!(notice(&m).contains("no longer has") && notice(&m).contains("Box 2"), "{}", notice(&m));
 }
 
+#[test]
+fn clearing_the_session_empties_every_box_and_forgets_which_session_it_was() {
+    let mut m = Multi::pair();
+    m.add("box-1", "A", "TIDE", 60);
+    m.add("box-2", "B", "CLIMB", 30);
+    m.ui("intensity", json!({ "box": "box-1", "ch": "A", "target": 30 }));
+    m.ui("sessionLength", json!({ "length": 900 }));
+    m.ui("saveSession", json!({ "name": "Both" }));
+    m.ui("sessionStart", json!({}));
+    m.run(2000);
+    m.ui("override", json!({ "box": "box-1", "ch": "B", "delta": 5, "dur": 30, "wf": "SHADE" }));
+    assert!(m.clears("slot-a", 0) == 0);
+    m.ui("clearSession", json!({}));
+    let s = m.state();
+    for b in s["boxes"].as_array().unwrap() {
+        for c in ["A", "B"] {
+            assert!(b["playlists"][c]["items"].as_array().unwrap().is_empty(), "{} {c} was emptied", b["key"]);
+            assert_eq!(b["playlists"][c]["status"], "stopped");
+            assert_eq!(b["playlists"][c]["name"], json!(null));
+            assert!(b["overrides"][c].is_null(), "overrides are cancelled");
+        }
+    }
+    assert_eq!((s["session"]["status"].as_str(), s["session"]["name"].is_null(), s["session"]["dirty"].as_bool()), (Some("stopped"), true, Some(false)));
+    assert!(m.clears("slot-a", 0) >= 1 && m.clears("slot-b", 1) >= 1, "what was queued on the boxes is cleared");
+    assert_eq!(s["boxes"][0]["channels"]["A"]["base"], 30, "the base level belongs to the box and is left alone");
+    assert_eq!(s["session"]["length"], 900, "and so is the length");
+    assert_eq!(s["saved"]["sessions"].as_array().unwrap().len(), 1, "the saved session is not deleted");
+    m.run(3000);
+    assert!(m.ops("slot-a", 0, 0).iter().all(|d| d["v"].as_array().is_some_and(|v| v.len() <= 100)), "no more frames are sent once cleared");
+    // and it can be loaded again
+    m.ui("loadSession", json!({ "name": "Both" }));
+    assert_eq!(m.state()["boxes"][1]["playlists"]["B"]["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn clearing_when_nothing_is_loaded_is_harmless() {
+    let mut m = Multi::pair();
+    m.ui("clearSession", json!({}));
+    assert_eq!(m.state()["session"]["status"], "stopped");
+    assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2);
+}
+

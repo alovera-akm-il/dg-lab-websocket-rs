@@ -1015,6 +1015,10 @@ def cmd_session(con, args):
         r.done(con, "sessionPause", {}, lambda s: s["session"]["status"] == "paused", "Session paused.")
     elif a == "stop":
         r.done(con, "sessionStop", {}, lambda s: s["session"]["status"] == "stopped", "Session stopped and rewound.")
+    elif a == "clear":
+        r.done(con, "clearSession", {}, lambda s: s["session"]["name"] is None and s["session"]["status"] == "stopped"
+               and all(not b["playlists"][c]["items"] for b in (s.get("boxes") or [s]) for c in "AB"),
+               "Cleared. Every playlist is empty, playback and overrides are stopped, and no session is loaded. Levels and the length are as they were; saved files are untouched.")
     elif a == "length":
         if args.value is None:
             raise Usage("give a length, for example `session length 30m` or `session length off`")
@@ -1348,8 +1352,8 @@ def build_parser():
     sp.add_argument("kind", choices=["playlist", "session", "preset"])
     sp.add_argument("name")
 
-    sp = add("session", cmd_session, "start, pause, stop, size, save or load the session")
-    sp.add_argument("action", choices=["status", "start", "pause", "stop", "length", "save", "load"])
+    sp = add("session", cmd_session, "start, pause, stop, size, save, load or clear the session")
+    sp.add_argument("action", choices=["status", "start", "pause", "stop", "length", "save", "load", "clear"])
     sp.add_argument("value", nargs="?", help="a length (30m, 1h, off) or a name")
 
     def ov_opts(sp):

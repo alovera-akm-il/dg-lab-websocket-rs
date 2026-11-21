@@ -338,6 +338,10 @@
       if (a.level != null) it.level = clamp(Math.round(a.level), -state.limits.ceiling, state.limits.ceiling);
     },
     clear: function (a) { eachTarget(a, function (p) { p.items = []; restart(p); }); },
+    clearSession: function () {
+      CHS.forEach(function (ch) { cancelOverride(ch); state.playlists[ch].items = []; restart(state.playlists[ch]); state.playlists[ch].name = null; });
+      state.session.name = null; state.session.status = 'stopped'; state.session.elapsed = 0;
+    },
 
     // ----- saved playlists -----
     save: function (a) {

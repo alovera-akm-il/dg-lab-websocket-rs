@@ -199,6 +199,13 @@ class FakeConsole:
                     if sb[c].get("base") is not None and b.get("connected", True):
                         b["channels"][c]["base"] = min(sb[c]["base"], b["channels"][c]["cap"])
             self.state["session"].update(name=arg["name"], status="stopped", length=sv["length"], dirty=False)
+        elif cmd == "clearSession":
+            for b in (self.state.get("boxes") or [self.state]):
+                for c in "AB":
+                    b["playlists"][c]["items"] = []
+                    b["playlists"][c]["status"] = "stopped"
+                    b["overrides"][c] = None
+            self.state["session"].update(name=None, status="stopped", dirty=False)
         elif cmd == "forgetBox":
             self.state["boxes"] = [b for b in self.state["boxes"] if b["key"] != arg["box"]]
         elif cmd == "renameBox":
@@ -764,6 +771,30 @@ class RemovingBoxes(unittest.TestCase):
         code, _, err = run(["session", "load", "Both"], self.c)
         self.assertEqual(code, dgctl.EXIT_FAILED)
         self.assertIn("uses Box 2, which this program no longer has", err)
+
+
+class ClearingTheSession(unittest.TestCase):
+    def test_session_clear_empties_every_box_and_unloads_the_session(self):
+        c = FakeConsole(multi=True)
+        self.addCleanup(c.close)
+        run(["--box", "box-1", "add", "A", "tide", "1m"], c)
+        run(["--box", "box-2", "add", "B", "air", "30"], c)
+        run(["level", "A", "20"], c)
+        run(["session", "save", "Both"], c)
+        code, out, _ = run(["session", "clear"], c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no session is loaded", out)
+        self.assertIn("Levels and the length are as they were", out)
+        self.assertEqual(c.received[-1], {"cmd": "clearSession", "arg": {}})
+        self.assertTrue(all(not b["playlists"][ch]["items"] for b in c.state["boxes"] for ch in "AB"))
+        self.assertIsNone(c.state["session"]["name"])
+        self.assertEqual(c.state["boxes"][0]["channels"]["A"]["base"], 20)
+        self.assertEqual(len(c.state["saved"]["sessions"]), 1, "the saved session is kept")
+
+    def test_it_works_with_one_box_and_when_nothing_is_loaded(self):
+        c = FakeConsole()
+        self.addCleanup(c.close)
+        self.assertEqual(run(["session", "clear"], c)[0], 0)
 
 
 if __name__ == "__main__":
