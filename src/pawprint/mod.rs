@@ -5,5 +5,6 @@ pub mod backend;
 pub mod ble;
 pub mod manager;
 pub mod proto;
+pub mod rules;
 pub mod sim;
 pub mod store;

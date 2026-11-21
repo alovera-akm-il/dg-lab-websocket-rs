@@ -5,12 +5,14 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use dg_lab_websocket_rs::{
     config::ConfigDir,
+    controller,
     engine::{self, Engine, Pairing},
     pawprint::{
-        manager::{self, Timing},
+        manager::{self, Console, Timing},
         sim::{SimBackend, SimControl},
     },
     relay::{Relay, RelayConfig},
+    sim as app_sim,
     store::{Library, load_workspace},
     web::{self, AppState},
 };
@@ -36,10 +38,11 @@ async fn start(world: &SimControl, saved: &str) -> SocketAddr {
     let (library, _) = Library::load(&dir, &cfg.library);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (out_tx, _out_rx) = mpsc::unbounded_channel();
-    let pairing = Pairing { ws_base: String::new(), iface: "test0".into(), ip: "127.0.0.1".into() };
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let pairing = Pairing { ws_base: format!("ws://127.0.0.1:{}/v4", addr.port()), iface: "test0".into(), ip: "127.0.0.1".into() };
     let (state, handle, rx) = Engine::new(cfg.clone(), cfg, dir.clone(), library, &load_workspace(&dir), pairing, out_tx, std::time::Instant::now());
     engine::spawn(state, rx);
+    tokio::spawn(controller::run(format!("ws://127.0.0.1:{}/v4", addr.port()), handle.tx.clone(), out_rx));
     let timing = Timing {
         watch_every: Duration::from_millis(40),
         scan_secs: 0.0,
@@ -49,7 +52,7 @@ async fn start(world: &SimControl, saved: &str) -> SocketAddr {
         dead: Duration::from_millis(600),
         publish_every: Duration::from_millis(15),
     };
-    let paw = manager::spawn(dir, Arc::new(SimBackend::new(world.clone())), timing);
+    let paw = manager::spawn(dir, Arc::new(SimBackend::new(world.clone())), timing, Some(Console { tx: handle.tx.clone(), state: handle.latest.clone() }));
     let app = web::router(AppState { relay: Relay::new(RelayConfig::default()), engine: handle, paw: Some(paw) });
     tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
     addr
@@ -58,6 +61,7 @@ async fn start(world: &SimControl, saved: &str) -> SocketAddr {
 struct Page {
     ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     list: Value,
+    state: Value,
     saw_state: bool,
     last_reading: Option<Value>,
 }
@@ -65,7 +69,7 @@ struct Page {
 impl Page {
     async fn open(addr: SocketAddr) -> Self {
         let (ws, _) = connect_async(format!("ws://{addr}/ui/ws")).await.unwrap();
-        Page { ws, list: Value::Null, saw_state: false, last_reading: None }
+        Page { ws, list: Value::Null, state: Value::Null, saw_state: false, last_reading: None }
     }
 
     async fn cmd(&mut self, cmd: &str, arg: Value) {
@@ -85,7 +89,10 @@ impl Page {
                 let v: Value = serde_json::from_str(t.as_str()).unwrap();
                 match v["t"].as_str() {
                     Some("pawprints") => self.list = v,
-                    Some("state") => self.saw_state = true,
+                    Some("state") => {
+                        self.saw_state = true;
+                        self.state = v["state"].clone();
+                    }
                     Some("paw") => self.last_reading = Some(v),
                     _ => {}
                 }
@@ -153,4 +160,46 @@ async fn a_pawprint_command_does_not_reach_the_console_engine() {
     page.cmd("stopAll", json!({})).await;
     page.cmd("pawScan", Value::Null).await;
     page.until("still answering", |p| p.list["t"] == "pawprints").await;
+}
+
+#[tokio::test]
+async fn a_rule_drives_a_real_override_on_a_simulated_box() {
+    // the whole chain: a simulated Pawprint is shaken, the rule fires, the console's own override command runs, and the box gets it
+    let world = SimControl::new(&[A]);
+    world.power(A, true);
+    let addr = start(&world, r#"{"pawprints":[{"addr":"18:24:13:02:60:87","name":"Leg strap","auto":true}]}"#).await;
+    let mut page = Page::open(addr).await;
+    page.until("a controller id", |p| p.state["pairing"]["controllerId"].as_str().is_some_and(|t| !t.is_empty())).await;
+    let tid = page.state["pairing"]["controllerId"].as_str().unwrap().to_string();
+    let (_app, _task) = app_sim::spawn(format!("ws://{addr}/v4?tid={tid}"));
+    page.until("the box connected", |p| p.state["boxes"][0]["connected"] == true).await;
+    page.until("the Pawprint connected", |p| p.status(A) == "connected").await;
+
+    // a rule: shake hard, add 12 to both channels of box 1 for 6 s
+    let rule = json!({ "name": "Shake bump", "src": A, "when": { "conds": [ { "type": "shake", "thr": 60, "hold": 0 } ] },
+        "then": { "type": "override", "delta": 12, "dur": 6, "wf": "SHADE" }, "to": { "box": "box-1", "ch": "AB" } });
+    page.cmd("pawRuleSave", json!({ "rule": rule })).await;
+    page.until("the rule is listed", |p| p.list["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    assert_eq!(page.list["armed"], false);
+
+    // rules are off: a shake changes nothing
+    world.with(A, |d| d.acc = 100);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    world.with(A, |d| d.acc = 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    page.until("quiet", |p| p.list["log"].as_array().is_some_and(|l| !l.is_empty())).await;
+    assert!(page.state["overrides"]["A"].is_null() || page.state["overrides"]["A"]["phase"] != "active", "nothing sent while the rules are off: {}", page.state["overrides"]);
+
+    // switched on: the same shake runs a real override
+    page.cmd("pawArm", json!({ "on": true })).await;
+    page.until("armed", |p| p.list["armed"] == true).await;
+    world.with(A, |d| d.acc = 100);
+    page.until("an override on channel A", |p| p.state["overrides"]["A"]["phase"] == "active").await;
+    assert_eq!(page.state["overrides"]["A"]["delta"], 12);
+    assert_eq!(page.state["overrides"]["B"]["delta"], 12);
+    world.with(A, |d| d.acc = 0);
+
+    // Stop is the page's own and still works
+    page.cmd("stopAll", json!({})).await;
+    page.until("overrides cancelled", |p| p.state["overrides"]["A"].is_null() || p.state["overrides"]["A"]["phase"] != "active").await;
 }

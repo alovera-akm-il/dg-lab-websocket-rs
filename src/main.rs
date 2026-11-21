@@ -220,7 +220,7 @@ async fn main() -> Result<()> {
             None
         }
     };
-    let paw = paw_backend.map(|b| manager::spawn(dir.clone(), b, Timing::default()));
+    let paw = paw_backend.map(|b| manager::spawn(dir.clone(), b, Timing::default(), Some(manager::Console { tx: handle.tx.clone(), state: handle.latest.clone() })));
 
     let app = web::router(AppState { relay, engine: handle.clone(), paw: paw.clone() });
     let page_host = host.clone().unwrap_or_else(|| "localhost".into());

@@ -4,8 +4,9 @@
 //! Nothing here can change a level on a box. Phase 2 adds the rules, which will act through the engine's own commands.
 
 use std::{
+    collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -15,9 +16,17 @@ use tracing::{debug, info, warn};
 use super::{
     backend::{Backend, Found, LinkEvent},
     proto::{self, Report, Sample},
+    rules::{Rule, RuleRt},
     store::{self, Saved, SavedPaw},
 };
-use crate::config::ConfigDir;
+use crate::{config::ConfigDir, engine::EngineMsg};
+
+/// The console's side: rules send the same commands the page does, and the boxes are read from its state.
+#[derive(Clone)]
+pub struct Console {
+    pub tx: mpsc::UnboundedSender<EngineMsg>,
+    pub state: watch::Receiver<Arc<str>>,
+}
 
 /// What the page asks of the Pawprints.
 #[derive(Debug, PartialEq)]
@@ -33,6 +42,18 @@ pub enum PawCmd {
     Auto { id: String, on: bool },
     /// Flash its lights white for two seconds, to tell which one it is.
     Identify { id: String },
+    /// Switch every rule on or off. Off means they only log what they would do.
+    Arm { on: bool },
+    /// The most the Pawprints' rules may add to a channel in total.
+    Cap { value: i32 },
+    /// What happens when a Pawprint with rules loses its link: `stop`, `keep` or `lower`.
+    Loss { mode: String },
+    /// A new rule (id 0) or a changed one.
+    RuleSave { rule: Box<Rule> },
+    RuleDelete { id: u32 },
+    RuleToggle { id: u32, on: bool },
+    /// Run one rule's action once as a dry run: it logs what it would do and sends nothing.
+    RuleTry { id: u32 },
     Shutdown,
 }
 
@@ -51,6 +72,13 @@ impl PawCmd {
             "pawRename" => PawCmd::Rename { id: s("id")?, name: s("name")? },
             "pawAuto" => PawCmd::Auto { id: s("id")?, on: arg.get("on").and_then(Value::as_bool)? },
             "pawIdentify" => PawCmd::Identify { id: s("id")? },
+            "pawArm" => PawCmd::Arm { on: arg.get("on").and_then(Value::as_bool)? },
+            "pawCap" => PawCmd::Cap { value: arg.get("value").and_then(Value::as_i64)? as i32 },
+            "pawLoss" => PawCmd::Loss { mode: s("mode")? },
+            "pawRuleSave" => PawCmd::RuleSave { rule: Box::new(serde_json::from_value(arg.get("rule")?.clone()).ok()?) },
+            "pawRuleDelete" => PawCmd::RuleDelete { id: arg.get("id").and_then(Value::as_u64)? as u32 },
+            "pawRuleToggle" => PawCmd::RuleToggle { id: arg.get("id").and_then(Value::as_u64)? as u32, on: arg.get("on").and_then(Value::as_bool)? },
+            "pawRuleTry" => PawCmd::RuleTry { id: arg.get("id").and_then(Value::as_u64)? as u32 },
             _ => return None,
         })
     }
@@ -140,6 +168,7 @@ struct Dev {
     /// The person disconnected it: it stays so until they connect it again.
     held_off: bool,
     last_seq: Option<u8>,
+    prev_button: bool,
     reports: u64,
     missed: u64,
     error: Option<String>,
@@ -147,7 +176,7 @@ struct Dev {
 
 impl Dev {
     fn new(saved: SavedPaw) -> Self {
-        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, reports: 0, missed: 0, error: None }
+        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, prev_button: false, reports: 0, missed: 0, error: None }
     }
 }
 
@@ -176,10 +205,37 @@ struct Manager {
     last_publish: Instant,
     dirty: bool,
     note: Option<String>,
+    // rules
+    console: Option<Console>,
+    slots: Vec<Slot>,
+    /// Rules start off every run, and are never saved on.
+    armed: bool,
+    /// What the rules have added to each channel's base level, by `box-1/A`; it is forgotten when the level is back at 0.
+    bumped: HashMap<String, i32>,
+    /// The channels with an override a Pawprint rule started.
+    mine: std::collections::HashSet<String>,
+    log: VecDeque<LogRow>,
+}
+
+struct Slot {
+    rule: Rule,
+    rt: RuleRt,
+    fired: u32,
+    last: Option<Instant>,
+    /// Whether the running start of a lasting rule was acted on (it may have been held back).
+    applied: bool,
+    follow_at: Option<Instant>,
+    ramp_at: Option<Instant>,
+}
+
+struct LogRow {
+    at: u64,
+    kind: &'static str,
+    text: String,
 }
 
 /// Starts the Pawprint manager. It runs until `PawCmd::Shutdown`.
-pub fn spawn(dir: ConfigDir, backend: Arc<dyn Backend>, timing: Timing) -> PawHandle {
+pub fn spawn(dir: ConfigDir, backend: Arc<dyn Backend>, timing: Timing, console: Option<Console>) -> PawHandle {
     let (tx, rx) = mpsc::unbounded_channel();
     let (events, _) = broadcast::channel(256);
     let (latest, latest_rx) = watch::channel::<Arc<str>>(Arc::from(""));
@@ -204,7 +260,14 @@ pub fn spawn(dir: ConfigDir, backend: Arc<dyn Backend>, timing: Timing) -> PawHa
         last_publish: now,
         dirty: true,
         note: None,
+        console,
+        slots: Vec::new(),
+        armed: false,
+        bumped: HashMap::new(),
+        mine: Default::default(),
+        log: VecDeque::new(),
     };
+    m.slots = m.saved.rules.iter().cloned().map(Slot::new).collect();
     m.publish(now);
     tokio::spawn(async move { m.run(rx, internal_rx).await });
     PawHandle { tx, events, latest: latest_rx }
@@ -309,6 +372,22 @@ impl Manager {
                     });
                 }
             }
+            PawCmd::Arm { on } => self.arm(on),
+            PawCmd::Cap { value } => {
+                self.saved.cap = value.clamp(0, 60);
+                self.save();
+                self.note_log("info", format!("The Pawprints may now add at most +{} to a channel", self.saved.cap));
+            }
+            PawCmd::Loss { mode } => {
+                if matches!(mode.as_str(), "stop" | "keep" | "lower") {
+                    self.saved.on_loss = mode;
+                    self.save();
+                }
+            }
+            PawCmd::RuleSave { rule } => self.rule_save(*rule),
+            PawCmd::RuleDelete { id } => self.rule_delete(id),
+            PawCmd::RuleToggle { id, on } => self.rule_toggle(id, on),
+            PawCmd::RuleTry { id } => self.rule_try(id),
             PawCmd::Shutdown => {}
         }
         self.dirty = true;
@@ -447,6 +526,7 @@ impl Manager {
                     d.error = (!requested).then(|| reason.clone());
                     if was_up && !requested {
                         warn!("Pawprint {:?} lost its link: {reason}", d.saved.name);
+                        self.lost_link(&addr);
                     } else if !was_up && !requested {
                         info!("Pawprint {:?} did not connect: {reason}", d.saved.name);
                     }
@@ -469,10 +549,13 @@ impl Manager {
         }
         d.last_seq = Some(s.seq);
         d.reports += 1;
+        let (addr, rise) = (d.saved.addr.clone(), s.button && !d.prev_button);
+        d.prev_button = s.button;
         if self.events.receiver_count() > 0 {
             let r = s.row();
-            let _ = self.events.send(Arc::from(json!({ "t": "paw", "id": d.saved.addr, "s": r }).to_string()));
+            let _ = self.events.send(Arc::from(json!({ "t": "paw", "id": addr, "s": r }).to_string()));
         }
+        self.on_sample(&addr, &s, rise, _now);
     }
 
     // ---------- telling the page ----------
@@ -503,6 +586,12 @@ impl Manager {
             "pawprints": list,
             "scan": { "running": self.scanning && self.pair_scan, "found": self.found.iter().map(|f| json!({ "addr": f.addr, "rssi": f.rssi })).collect::<Vec<_>>() },
             "note": self.note,
+            "rules": self.slots.iter().map(|k| k.json(now)).collect::<Vec<_>>(),
+            "armed": self.armed,
+            "cap": self.saved.cap,
+            "onLoss": self.saved.on_loss,
+            "console": self.console.is_some(),
+            "log": self.log.iter().map(|r| json!({ "at": r.at, "kind": r.kind, "text": r.text })).collect::<Vec<_>>(),
         })
     }
 
@@ -583,6 +672,9 @@ async fn run_link(
         }
     }
 }
+
+#[path = "manager_rules.rs"]
+mod acting;
 
 #[cfg(test)]
 #[path = "manager_tests.rs"]

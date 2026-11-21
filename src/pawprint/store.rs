@@ -6,6 +6,7 @@ use std::{fs, path::Path};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use super::rules::Rule;
 use crate::config::{ConfigDir, write_json};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,10 +23,35 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn default_cap() -> i32 {
+    25
+}
+
+fn default_loss() -> String {
+    "stop".into()
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved { pawprints: Vec::new(), rules: Vec::new(), next_rule: 1, cap: default_cap(), on_loss: default_loss(), next_no: 0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     #[serde(default)]
     pub pawprints: Vec<SavedPaw>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    /// The number the next rule takes. Never goes down.
+    #[serde(default)]
+    pub next_rule: u32,
+    /// The most the Pawprints' rules may add to a channel, in total.
+    #[serde(default = "default_cap")]
+    pub cap: i32,
+    /// What happens when a Pawprint with rules loses its link: `stop`, `keep` or `lower`.
+    #[serde(default = "default_loss")]
+    pub on_loss: String,
     /// The number the next default name takes ("Pawprint 3"). It never goes down, so a forgotten Pawprint's name is not reused.
     #[serde(default)]
     pub next_no: u32,
@@ -50,6 +76,11 @@ fn load_from(p: &Path) -> Saved {
             }
             let highest = s.pawprints.iter().filter_map(|w| w.name.strip_prefix("Pawprint ").and_then(|n| n.trim().parse::<u32>().ok())).max().unwrap_or(0);
             s.next_no = s.next_no.max(highest + 1).max(1);
+            s.next_rule = s.next_rule.max(s.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1).max(1);
+            s.cap = s.cap.clamp(0, 60);
+            if !matches!(s.on_loss.as_str(), "stop" | "keep" | "lower") {
+                s.on_loss = "stop".into();
+            }
             s
         }
         Err(e) => {

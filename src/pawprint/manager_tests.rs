@@ -33,7 +33,7 @@ fn start(tag: &str, saved: &str, world: &SimControl) -> (PawHandle, ConfigDir) {
     if !saved.is_empty() {
         fs::write(store::path(&dir), saved).unwrap();
     }
-    (spawn(dir.clone(), Arc::new(SimBackend::new(world.clone())), fast()), dir)
+    (spawn(dir.clone(), Arc::new(SimBackend::new(world.clone())), fast(), None), dir)
 }
 
 fn snap(h: &PawHandle) -> Value {
@@ -136,7 +136,7 @@ async fn pairing_saves_a_new_pawprint_and_connects_it() {
     // a restart finds it saved
     h.tx.send(PawCmd::Shutdown).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let h2 = spawn(dir.clone(), Arc::new(SimBackend::new(world.clone())), fast());
+    let h2 = spawn(dir.clone(), Arc::new(SimBackend::new(world.clone())), fast(), None);
     until(&h2, "saved Pawprint reconnects after a restart", 3, |s| status(s, B) == "connected").await;
     h2.tx.send(PawCmd::Shutdown).unwrap();
 }
@@ -262,4 +262,342 @@ fn page_commands_are_read() {
     assert_eq!(PawCmd::from_ui(&json!({"cmd":"play"})), None);
     assert!(PawCmd::is_paw(&json!({"cmd":"pawForget","arg":{"id":"x"}})));
     assert!(!PawCmd::is_paw(&json!({"cmd":"play"})));
+}
+
+// ---------- rules ----------
+
+use crate::pawprint::rules::Rule;
+use tokio::sync::{mpsc, watch};
+
+/// A console that records the commands rules send, with two boxes whose levels the test can set.
+struct Fake {
+    rx: mpsc::UnboundedReceiver<EngineMsg>,
+    _state: watch::Sender<Arc<str>>,
+}
+
+fn fake_state(a: i64, b: i64) -> Arc<str> {
+    Arc::from(
+        serde_json::json!({ "t": "state", "state": {
+            "boxes": [ { "key": "box-1", "connected": true, "channels": { "A": { "base": a }, "B": { "base": b } } },
+                       { "key": "box-2", "connected": false, "channels": { "A": { "base": 0 }, "B": { "base": 0 } } } ],
+            "session": { "status": "stopped" } } })
+        .to_string(),
+    )
+}
+
+fn start_rules(tag: &str, world: &SimControl) -> (PawHandle, Fake) {
+    let dir = temp_dir(tag);
+    fs::write(store::path(&dir), SAVED_A).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (state, state_rx) = watch::channel(fake_state(20, 10));
+    let h = spawn(dir, Arc::new(SimBackend::new(world.clone())), fast(), Some(Console { tx, state: state_rx }));
+    (h, Fake { rx, _state: state })
+}
+
+fn rule(name: &str, cond: Value, then: Value) -> Rule {
+    serde_json::from_value(serde_json::json!({
+        "name": name, "src": A, "when": { "conds": [cond] }, "then": then, "to": { "box": "box-1", "ch": "AB" }
+    }))
+    .unwrap()
+}
+
+fn shake() -> Value {
+    serde_json::json!({ "type": "shake", "thr": 60, "hold": 0 })
+}
+
+impl Fake {
+    /// The commands sent so far, as `(name, arg)`.
+    fn sent(&mut self) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        while let Ok(m) = self.rx.try_recv() {
+            if let EngineMsg::Ui(v) = m {
+                out.push((v["cmd"].as_str().unwrap_or("").to_string(), v["arg"].clone()));
+            }
+        }
+        out
+    }
+}
+
+async fn shake_it(world: &SimControl) {
+    world.with(A, |d| d.acc = 100);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    world.with(A, |d| d.acc = 0);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+}
+
+async fn ready(tag: &str) -> (PawHandle, Fake, SimControl) {
+    let world = SimControl::new(&[A]);
+    world.power(A, true);
+    let (h, fake) = start_rules(tag, &world);
+    until(&h, "connected", 3, |s| status(s, A) == "connected").await;
+    (h, fake, world)
+}
+
+fn log_has(h: &PawHandle, needle: &str) -> bool {
+    snap(h)["log"].as_array().is_some_and(|l| l.iter().any(|r| r["text"].as_str().is_some_and(|t| t.contains(needle))))
+}
+
+#[tokio::test]
+async fn rules_start_off_and_only_log_what_they_would_do() {
+    let (h, mut con, world) = ready("r-off").await;
+    assert_eq!(snap(&h)["armed"], false, "every run starts with the rules off");
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Bump", shake(), serde_json::json!({ "type": "override", "delta": 10, "dur": 8, "wf": "SHADE" }))) }).unwrap();
+    until(&h, "saved", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    assert!(con.sent().is_empty(), "switched off, nothing is sent to the console");
+    until(&h, "a dry entry", 2, |s| s["log"].as_array().is_some_and(|l| l.iter().any(|r| r["kind"] == "dry"))).await;
+    assert!(log_has(&h, "would change box-1, both channels by +10"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn an_armed_rule_sends_the_consoles_own_command() {
+    let (h, mut con, world) = ready("r-on").await;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Bump", shake(), serde_json::json!({ "type": "override", "delta": 10, "dur": 8, "wf": "TIDE" }))) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true).await;
+    shake_it(&world).await;
+    let sent = con.sent();
+    let (name, arg) = sent.iter().find(|(n, _)| n == "override").expect("an override command");
+    assert_eq!(name, "override");
+    assert_eq!((arg["delta"].as_i64(), arg["dur"].as_i64(), arg["wf"].as_str(), arg["box"].as_str(), arg["ch"].as_str()), (Some(10), Some(8), Some("TIDE"), Some("box-1"), Some("AB")));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_dry_run_rule_sends_nothing_even_when_armed() {
+    let (h, mut con, world) = ready("r-dry").await;
+    let mut r = rule("Dry", shake(), serde_json::json!({ "type": "stop" }));
+    r.lim.dry = true;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    assert!(con.sent().is_empty());
+    assert!(log_has(&h, "dry run"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn the_pawprint_limit_cuts_what_a_rule_may_add() {
+    let (h, mut con, world) = ready("r-cap").await;
+    h.tx.send(PawCmd::Cap { value: 15 }).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Big", shake(), serde_json::json!({ "type": "override", "delta": 40, "dur": 5, "wf": "SHADE" }))) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["cap"] == 15 && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    shake_it(&world).await;
+    let sent = con.sent();
+    let (_, arg) = sent.iter().find(|(n, _)| n == "override").expect("an override");
+    assert_eq!(arg["delta"], 15, "asked for +40, allowed +15");
+    assert!(log_has(&h, "cut to the Pawprint limit of +15"));
+    // a reduction is never cut
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Down", shake(), serde_json::json!({ "type": "override", "delta": -40, "dur": 5, "wf": "SHADE" }))) }).unwrap();
+    until(&h, "second rule", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 2)).await;
+    shake_it(&world).await;
+    let sent = con.sent();
+    assert!(sent.iter().any(|(n, a)| n == "override" && a["delta"] == -40), "{sent:?}");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn level_steps_stop_at_the_limit_and_a_cooldown_holds_a_rule_back() {
+    let (h, mut con, world) = ready("r-bump").await;
+    h.tx.send(PawCmd::Cap { value: 25 }).unwrap();
+    let mut r = rule("Step", serde_json::json!({ "type": "press" }), serde_json::json!({ "type": "bump", "delta": 20 }));
+    r.to.ch = "A".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    for _ in 0..3 {
+        world.with(A, |d| d.button = true);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        world.with(A, |d| d.button = false);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let bumps: Vec<i64> = con.sent().iter().filter(|(n, _)| n == "bump").filter_map(|(_, a)| a["delta"].as_i64()).collect();
+    assert_eq!(bumps, vec![20, 5], "+20, then only the +5 that is left of the +25, then nothing");
+    // a cooldown
+    let mut r2 = rule("Cool", serde_json::json!({ "type": "press" }), serde_json::json!({ "type": "next" }));
+    r2.lim.cool = 60.0;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r2) }).unwrap();
+    until(&h, "second rule", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 2)).await;
+    for _ in 0..2 {
+        world.with(A, |d| d.button = true);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        world.with(A, |d| d.button = false);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let nexts = con.sent().iter().filter(|(n, _)| n == "next").count();
+    assert_eq!(nexts, 1, "the second press is inside the cooldown");
+    assert!(log_has(&h, "held back"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn strength_follows_the_reading_and_is_handed_back() {
+    let (h, mut con, world) = ready("r-follow").await;
+    let r = rule("Follow", serde_json::json!({ "type": "shake", "thr": 40, "hold": 0 }), serde_json::json!({ "type": "follow", "min": 0, "max": 20 }));
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    world.with(A, |d| d.acc = 127);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let sent = con.sent();
+    let ovs: Vec<&Value> = sent.iter().filter(|(n, _)| n == "override").map(|(_, a)| a).collect();
+    assert!(ovs.len() >= 2 && ovs.len() <= 4, "refreshed about every 400 ms, not every reading: {}", ovs.len());
+    assert!(ovs.iter().all(|a| a["dur"] == 1 && a["wf"] == "SHADE" && a["delta"] == 20), "{ovs:?}");
+    world.with(A, |d| d.acc = 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(con.sent().iter().any(|(n, _)| n == "cancelOverride"), "handed back when it ends");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn switching_the_rules_off_hands_back_what_is_running() {
+    let (h, mut con, world) = ready("r-disarm").await;
+    let r = rule("Follow", serde_json::json!({ "type": "shake", "thr": 40, "hold": 0 }), serde_json::json!({ "type": "follow", "min": 0, "max": 20 }));
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    world.with(A, |d| d.acc = 127);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    con.sent();
+    h.tx.send(PawCmd::Arm { on: false }).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(con.sent().iter().any(|(n, _)| n == "cancelOverride"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!con.sent().iter().any(|(n, _)| n == "override"), "nothing more is sent once the rules are off");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_link_applies_the_chosen_policy_to_a_pawprint_with_rules() {
+    for (mode, expect) in [("stop", "stopAll"), ("lower", "bump"), ("keep", "cancelOverride")] {
+        let (h, mut con, world) = ready(&format!("r-loss-{mode}")).await;
+        h.tx.send(PawCmd::Loss { mode: mode.into() }).unwrap();
+        h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Bump", shake(), serde_json::json!({ "type": "override", "delta": 5, "dur": 30, "wf": "SHADE" }))) }).unwrap();
+        h.tx.send(PawCmd::Arm { on: true }).unwrap();
+        until(&h, "set up", 2, |s| s["armed"] == true && s["onLoss"] == mode && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+        shake_it(&world).await;     // so there is an override of the Pawprint's to hand back
+        con.sent();
+        world.drop_link(A);
+        until(&h, "lost", 2, |s| status(s, A) == "lost").await;
+        let sent = con.sent();
+        assert!(sent.iter().any(|(n, _)| n == expect), "policy {mode}: expected {expect}, got {sent:?}");
+        if mode == "lower" {
+            assert!(sent.iter().any(|(n, a)| n == "bump" && a["delta"] == -10 && a["box"] == "box-1"), "{sent:?}");
+        }
+        h.tx.send(PawCmd::Shutdown).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_lost_link_changes_nothing_when_rules_are_off_or_no_rule_uses_it() {
+    let (h, mut con, world) = ready("r-loss-none").await;
+    world.drop_link(A);
+    until(&h, "lost", 2, |s| status(s, A) == "lost").await;
+    assert!(con.sent().is_empty(), "no rule uses it");
+    assert!(log_has(&h, "No rule uses it"));
+    until(&h, "back", 3, |s| status(s, A) == "connected").await;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Bump", shake(), serde_json::json!({ "type": "stop" }))) }).unwrap();
+    until(&h, "rule saved", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    world.drop_link(A);
+    until(&h, "lost again", 2, |s| status(s, A) == "lost").await;
+    assert!(con.sent().is_empty(), "the rules are off");
+    assert!(log_has(&h, "Rules are switched off"));
+    let _ = &world;
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn rules_are_saved_listed_edited_and_deleted_and_the_switch_is_not_saved() {
+    let world = SimControl::new(&[A]);
+    let (h, dir) = start("r-save", SAVED_A, &world);
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("One", shake(), serde_json::json!({ "type": "stop" }))) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    h.tx.send(PawCmd::Cap { value: 30 }).unwrap();
+    let s = until(&h, "saved", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 1) && s["cap"] == 30).await;
+    let id = s["rules"][0]["id"].as_u64().unwrap();
+    assert!(id >= 1);
+    // an edit keeps the id
+    let mut edited = rule("One, edited", shake(), serde_json::json!({ "type": "pause" }));
+    edited.id = id as u32;
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(edited) }).unwrap();
+    until(&h, "edited", 2, |s| s["rules"][0]["name"] == "One, edited").await;
+    h.tx.send(PawCmd::RuleToggle { id: id as u32, on: false }).unwrap();
+    until(&h, "off", 2, |s| s["rules"][0]["on"] == false).await;
+    let file: Value = serde_json::from_str(&fs::read_to_string(store::path(&dir)).unwrap()).unwrap();
+    assert_eq!(file["rules"].as_array().unwrap().len(), 1);
+    assert_eq!((file["cap"].as_i64(), file["rules"][0]["on"].as_bool()), (Some(30), Some(false)));
+    assert!(file.get("armed").is_none(), "the switch is never saved");
+    // a restart: the rule is back, the switch is off
+    h.tx.send(PawCmd::Shutdown).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let h2 = spawn(dir.clone(), Arc::new(SimBackend::new(world.clone())), fast(), None);
+    let s = snap(&h2);
+    assert_eq!((s["rules"].as_array().unwrap().len(), s["armed"].clone(), s["cap"].clone()), (1, Value::Bool(false), serde_json::json!(30)));
+    h2.tx.send(PawCmd::RuleDelete { id: id as u32 }).unwrap();
+    until(&h2, "deleted", 2, |s| s["rules"].as_array().is_some_and(|r| r.is_empty())).await;
+    h2.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_bad_rule_is_refused_and_a_missing_pawprint_is_replaced() {
+    let world = SimControl::new(&[A]);
+    let (h, _d) = start("r-bad", SAVED_A, &world);
+    let mut r = rule("No axis", serde_json::json!({ "type": "posture", "ax": [ {"on":false,"lo":-19,"hi":21}, {"on":false,"lo":-21,"hi":19}, {"on":false,"lo":46,"hi":86} ] }), serde_json::json!({ "type": "stop" }));
+    r.name = "No axis".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    until(&h, "a refusal in the log", 2, |s| s["log"].as_array().is_some_and(|l| l.iter().any(|x| x["kind"] == "blocked"))).await;
+    assert!(snap(&h)["rules"].as_array().unwrap().is_empty());
+    let mut lost = rule("Elsewhere", shake(), serde_json::json!({ "type": "stop" }));
+    lost.src = "00:00:00:00:00:00".into();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(lost) }).unwrap();
+    let s = until(&h, "saved against a real Pawprint", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    assert_eq!(s["rules"][0]["src"], A);
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn try_runs_a_rule_as_a_dry_run() {
+    let (h, mut con, _w) = ready("r-try").await;
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(rule("Stopper", shake(), serde_json::json!({ "type": "stop" }))) }).unwrap();
+    let s = until(&h, "saved", 2, |s| s["rules"].as_array().is_some_and(|r| r.len() == 1) && s["armed"] == true).await;
+    let id = s["rules"][0]["id"].as_u64().unwrap() as u32;
+    h.tx.send(PawCmd::RuleTry { id }).unwrap();
+    until(&h, "tried", 2, |_| log_has(&h, "tried as a dry run")).await;
+    assert!(con.sent().is_empty(), "Try never sends anything");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[test]
+fn rule_commands_are_read() {
+    use serde_json::json;
+    assert_eq!(PawCmd::from_ui(&json!({"cmd":"pawArm","arg":{"on":true}})), Some(PawCmd::Arm { on: true }));
+    assert_eq!(PawCmd::from_ui(&json!({"cmd":"pawCap","arg":{"value":12}})), Some(PawCmd::Cap { value: 12 }));
+    assert_eq!(PawCmd::from_ui(&json!({"cmd":"pawLoss","arg":{"mode":"keep"}})), Some(PawCmd::Loss { mode: "keep".into() }));
+    assert_eq!(PawCmd::from_ui(&json!({"cmd":"pawRuleDelete","arg":{"id":4}})), Some(PawCmd::RuleDelete { id: 4 }));
+    assert_eq!(PawCmd::from_ui(&json!({"cmd":"pawRuleToggle","arg":{"id":4,"on":false}})), Some(PawCmd::RuleToggle { id: 4, on: false }));
+    assert!(PawCmd::from_ui(&json!({"cmd":"pawRuleSave","arg":{"rule":{"name":"x"}}})).is_none(), "an incomplete rule is not a command");
+    assert!(matches!(PawCmd::from_ui(&json!({"cmd":"pawRuleSave","arg":{"rule":{"name":"x","src":"A","when":{"conds":[{"type":"press"}]},"then":{"type":"stop"},"to":{"box":"all","ch":"AB"}}}})), Some(PawCmd::RuleSave { .. })));
+}
+
+#[tokio::test]
+async fn creeping_steps_up_while_held_and_stops_at_its_limit() {
+    let (h, mut con, world) = ready("r-ramp").await;
+    let r = rule("Creep", serde_json::json!({ "type": "hold", "n": 0.5 }), serde_json::json!({ "type": "ramp", "delta": 1, "every": 1, "upto": 2 }));
+    h.tx.send(PawCmd::RuleSave { rule: Box::new(r) }).unwrap();
+    h.tx.send(PawCmd::Arm { on: true }).unwrap();
+    until(&h, "armed with a rule", 2, |s| s["armed"] == true && s["rules"].as_array().is_some_and(|r| r.len() == 1)).await;
+    world.with(A, |d| d.button = true);
+    tokio::time::sleep(Duration::from_millis(4200)).await;
+    world.with(A, |d| d.button = false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bumps: Vec<(String, i64)> = con.sent().iter().filter(|(n, _)| n == "bump").map(|(_, a)| (a["ch"].as_str().unwrap_or("").to_string(), a["delta"].as_i64().unwrap_or(0))).collect();
+    // two channels, two steps of +1 each, then the limit of +2 is reached
+    assert_eq!(bumps.len(), 4, "{bumps:?}");
+    assert!(bumps.iter().all(|(_, d)| *d == 1));
+    assert!(log_has(&h, "stopped creeping"));
+    h.tx.send(PawCmd::Shutdown).unwrap();
 }
