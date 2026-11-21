@@ -1304,7 +1304,7 @@
     // keyboard: Esc stops everything, Space starts or pauses the session (unless a dialog or menu is open)
     $(document).on('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
-      var covered = $('#library').hasClass('show') || $('.modal.show').length || $('.dropdown-menu.show').length;
+      var covered = $('.offcanvas.show').length || $('.modal.show').length || $('.dropdown-menu.show').length;
       if (e.key === 'Escape' && !covered) { $('#btnStopAll').trigger('click'); }
       else if (e.key === ' ' && !covered && !/^(input|button|select|textarea|a)$/.test(tag) && state && state.link === 'ready') {
         e.preventDefault(); $('#btnPlay').trigger('click');
@@ -1350,6 +1350,7 @@
       updateProgress();
       return;
     }
+    if (msg.t !== 'state') return;       // other parts of the page (the Pawprints) have messages of their own
     state = msg.state;
     adopt(state);
     renderState(now);

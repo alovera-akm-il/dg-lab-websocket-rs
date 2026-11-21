@@ -58,6 +58,9 @@
       <span class="dot" aria-hidden="true"></span><span class="txt">Waiting for the app</span>
     </div>
     <div class="topbar-actions">
+      <button type="button" class="btn btn-quiet paw-chip" id="btnPaw" data-state="none" title="Pawprints: pair, and watch their live readings" hidden>
+        <span class="dot" aria-hidden="true"></span><span class="txt">Pawprint</span>
+      </button>
       <button type="button" class="btn btn-quiet btn-icon" id="btnSettings" aria-label="Settings" title="Settings" data-bs-toggle="modal" data-bs-target="#settingsModal">
         <svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>
       </button>
@@ -164,6 +167,8 @@
 
       <p class="fine ceiling-note" id="ceilingNote"></p>
     </section>
+
+    <section class="rail-sec" id="pawRail" aria-labelledby="pawRailTitle" hidden></section>
   </aside>
 
   <div class="workspace">
@@ -353,6 +358,19 @@
 </div>
 
 <!-- Settings: max intensity and appearance. Saved in config.json. -->
+<!-- Pawprints -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="pawSheet" aria-labelledby="pawSheetTitle">
+  <div class="offcanvas-header">
+    <h2 class="offcanvas-title" id="pawSheetTitle">Pawprints</h2>
+    <button type="button" class="btn btn-quiet btn-icon" data-bs-dismiss="offcanvas" aria-label="Close Pawprints"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="paw-tabs" id="pawTabs" role="tablist"></div>
+  <div class="offcanvas-body">
+    <div class="paw-pane" id="pawLive" role="tabpanel"></div>
+    <div class="paw-pane" id="pawManage" role="tabpanel" hidden></div>
+  </div>
+</div>
+
 <div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsTitle" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
@@ -488,5 +506,12 @@
   })();
 </script>
 <script src="js/app.js"></script>
+<script>
+  (function () {
+    // the design preview has its own pretend Pawprints; the real server provides the real ones
+    if (/[?&]mock\b/.test(location.search)) document.write('<script src="js/mock-pawprint.js"><\/script>');
+  })();
+</script>
+<script src="js/pawprint.js"></script>
 </body>
 </html>

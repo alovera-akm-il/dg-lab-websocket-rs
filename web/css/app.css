@@ -596,3 +596,54 @@ input.level.signed::-moz-range-progress { background: transparent; }
 @media (max-width: 991.98px) { .box-sec { background: var(--surface); } .box-sec.is-shown { background: var(--surface); } }
 .sm-item.is-blocked .sm-name, .sm-item.is-blocked .sm-meta:not(.sm-need) { opacity: 0.6; }
 .sm-need { display: block; color: var(--caution); font-weight: 560; }
+
+/* ---------- Pawprints ---------- */
+.paw-chip { display: inline-flex; align-items: center; gap: 8px; font-weight: 560; max-width: 240px; }
+.paw-chip .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paw-chip .dot { background: var(--ink-2); }
+.paw-chip[data-state="up"] .dot { background: var(--ok); }
+.paw-chip[data-state="trying"] .dot { background: var(--caution); }
+.paw-chip[data-state="lost"] .dot { background: var(--stop); }
+.paw-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.paw-head h2 { font-size: 18px; margin: 0; font-weight: 650; }
+.paw-head .grow { flex: 1 1 auto; min-width: 0; }
+.paw-list { display: grid; gap: 4px; margin-top: 12px; }
+.paw-row { display: flex; align-items: center; gap: 10px; text-align: left; width: 100%; padding: 9px 10px; border-radius: 12px; border: 1px solid transparent; background: none; color: var(--ink); font: inherit; }
+.paw-row:hover { background: var(--sunk); }
+.paw-row.is-sel { background: var(--sunk); border-color: var(--line-strong); }
+.paw-row .grow { flex: 1; min-width: 0; font-size: 14.5px; }
+.paw-row .fine { margin: 0; display: block; }
+.paw-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; vertical-align: -2px; }
+.paw-bars i { width: 4px; background: var(--line-strong); border-radius: 1px; }
+.paw-bars i.on { background: var(--ok); }
+.paw-bars.weak i.on { background: var(--caution); }
+.paw-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); padding: 0 20px; }
+.paw-tabs button { font: inherit; font-weight: 600; font-size: 15px; padding: 12px 14px 10px; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.paw-tabs button:hover { color: var(--ink); }
+.paw-tabs button.on { color: var(--ink); border-bottom-color: var(--ink); }
+#pawSheet { --bs-offcanvas-width: 860px; }
+#pawSheet .offcanvas-body { padding: 0; border-top: 0; }
+.paw-pane { padding: 18px 20px 26px; }
+.paw-pane[hidden] { display: none; }
+.paw-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.paw-tools .grow { flex: 1 1 200px; min-width: 0; }
+.paw-sig { background: var(--scope-bg); border-radius: var(--r-inset); padding: 10px 12px 8px; }
+.paw-sig + .paw-sig { margin-top: 8px; }
+.paw-sig-top { display: flex; align-items: baseline; gap: 12px; color: var(--scope-ink); font-size: 13px; }
+.paw-sig-top b { color: #fff; font-weight: 600; }
+.paw-sig-top .note { font-size: 12px; opacity: .7; }
+.paw-sig-top .val { margin-left: auto; font-variant-numeric: tabular-nums; color: #fff; }
+.paw-sig canvas { display: block; width: 100%; height: 70px; }
+.paw-sig.s-btn canvas { height: 30px; }
+.paw-sig.s-x canvas, .paw-sig.s-y canvas, .paw-sig.s-z canvas { height: 46px; }
+.paw-saved { border: 1px solid var(--line); border-radius: var(--r-inset); background: var(--sunk); padding: 4px 16px; }
+.paw-item { display: flex; align-items: center; gap: 10px 12px; padding: 12px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.paw-item:first-child { border-top: 0; }
+.paw-item .grow { flex: 1 1 200px; min-width: 0; }
+.paw-item .dot { align-self: center; }
+.paw-steps { margin: 8px 0 0; padding-left: 22px; font-size: 14.5px; line-height: 1.55; }
+.paw-steps li { margin-bottom: 4px; }
+.paw-note { margin-top: 14px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--caution) 55%, var(--line)); border-radius: var(--r-inset); font-size: 14px; background: var(--surface); }
+.paw-note.bad { border-color: color-mix(in srgb, var(--stop) 50%, var(--line)); }
+.paw-led { display: inline-flex; gap: 5px; align-items: center; }
+.paw-led b { width: 12px; height: 12px; border-radius: 50%; background: var(--line-strong); }
