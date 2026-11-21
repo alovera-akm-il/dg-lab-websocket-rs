@@ -70,6 +70,20 @@ fn resolve_bind(entry: &str, port: u16, wifi: &Option<net::WifiInfo>) -> Option<
     Some(SocketAddr::new(ip, port))
 }
 
+/// Waits for Ctrl-C, or for SIGTERM, which is how systemd and `kill` ask a program to stop. Either way the program then saves
+/// where you left off.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        return;
+    }
+    tokio::signal::ctrl_c().await.ok();
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // The terminal logger starts now, so anything that goes wrong while reading the config is shown. The file logger is
@@ -197,7 +211,7 @@ async fn main() -> Result<()> {
     println!("  Max intensity {} (change it in Settings in the page)", cfg.max_intensity);
     println!();
 
-    tokio::signal::ctrl_c().await.ok();
+    shutdown_signal().await;
     info!("shutting down");
     let _ = handle.tx.send(EngineMsg::Shutdown);
     let _ = tokio::time::timeout(Duration::from_secs(2), engine_task).await;
