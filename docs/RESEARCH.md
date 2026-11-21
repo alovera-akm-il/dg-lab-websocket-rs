@@ -516,6 +516,39 @@ Not built yet:
 
 **Safety.** Two boxes mean two people or two bodies; the program cannot know which. Each box keeps its own cap, and Stop must be one control that reaches every box. A box that has not reported its limit is held to the global ceiling, as now.
 
+### 6.16 Pawprints in the console: the design, and what is built first
+
+Mockups: `mockups/pawprint-console.html` (the whole flow on its own page) and `mockups/multibox-pawprint.html` (the same inside the real multi-box console page). Both run a virtual Pawprint. They are the reference for the page; the decisions below are what the server has to do.
+
+**Decisions.**
+
+1. **Route B, and raw mode only.** The server connects to each Pawprint over Bluetooth, sends the vendor's required first `50` command as "raw sensor reports" (`D0`, 10 a second), and **never uses the Pawprint's own trigger modes**. Every trigger is worked out on the server from the raw report. The evidence (6.14): the raw report matched the documents byte for byte with no gaps, while the device's triggers had quirks that cannot be fixed from outside (any debounce in acceleration mode gave no events, the release flag did nothing, the trigger's acceleration and voltage scales differ from the raw bytes, a falling parameter is never reported, and the modes are exclusive, so the raw readings cannot be watched while a trigger runs). What it buys: live data is always visible and always what the rules see; several rules and combined conditions work at once; limits and debounce are exact and change live; the random-reaction and chance triggers are done in software.
+2. **Saved by address, named by the person.** Every Pawprint advertises the same name (`47L120300`, or `47L120100` for V1.0), so a saved Pawprint is its **Bluetooth address** plus a name the person gives it and a "connect by itself" switch. Saved in `pawprints.json` in the config folder (not in the workspace file). Several can be connected at once; each rule says which one it listens to. One central at a time: a Pawprint held by the DG-LAB app is not visible and has to be disconnected there first.
+3. **Link handling.** A Pawprint is down when no report has arrived for 1 s **and** BlueZ says it is disconnected. A disconnect reported while a connection is still being made is ignored (6.14). Lost saved Pawprints are looked for again with a pause that grows to 30 s. The `51` battery figure is noisy by 10 points and is shown as such.
+4. **Rules are conditions plus one action.** A condition is one of: button pressed, held for N s, pressed N times within T s; shaken above a level for at least a time; not moved below a level for N s; tilted (per axis: outside a range, above the top only, below the bottom only); voltage input outside a range (marked experimental); a reaction test missed; a button press with a chance of P in 100. A rule has one or more conditions joined by all or any, an optional "held together for at least" time, and a rule-level choice of the largest or the average reading when strength follows the reading. Movement is one number (the document says it has no direction); each axis angle is a separate reading.
+5. **An action is a command the page could send.** The rules engine does not touch levels. It sends the same commands as the page and the phone buttons (`stopAll`, `pause`, `play`, `next`, `prev`, `sessionStart`/`sessionPause`, `override`, `cancelOverride`, `bump`) through the engine's own command path, so every cap, step limit and Stop rule applies unchanged. Two new behaviours are built from those commands on the server: **strength follows the reading** (short overrides refreshed while the rule lasts, handed back at the end) and **creep** (a base level step every few seconds up to a limit). The Pawprint can also flash its own lights (`70`) as feedback.
+6. **Safety.**
+   - Rules start **off** every time the console starts (a switch, shown in the rail). A Pawprint that connects by itself never switches them on. Off means rules only log what they would do.
+   - If a Pawprint with rules drops, the console applies the person's choice: **stop everything** (the default), keep going and hand back what the Pawprint added, or lower every channel by 10.
+   - **A limit on what the Pawprints may add** to a channel in total (default +25). The server tracks what Pawprint rules have added (overrides and base-level steps) and cuts any request that would pass it. A reduction is never limited. The max intensity and the Stop button still win.
+   - A wireless **Stop** is one simple condition, never combined. Every rule can be a **dry run** (logs what it would do), and can have a cooldown and a maximum number of times.
+   - The page's Esc key closes the Pawprint sheet or rule editor before it can mean Stop.
+7. **One override per channel (open).** The console keeps one override per channel and a new one replaces the old. A Pawprint "follow the tilt" would then replace a shake's override on the same channel. Proposal for the build: a new Pawprint request replaces the running override only if its change is at least as large; otherwise it is skipped and logged. The person's own override from the page always wins over a Pawprint's.
+
+**Messages between the server and the page** (added to the existing WebSocket; nothing existing changes).
+
+- `state.pawprints`: the saved Pawprints, each `{ id, name, model, auto, status, battery, signal, seen }`, and `state.paw`: the scan result and what is being connected. Sent with the rest of the state.
+- `{ "t": "paw", "id", "s": [button, acc, x, y, z, v] }`: one live reading, ten a second, only while a page is watching.
+- Commands (through `Ui`): `pawScan`, `pawPair { addr }`, `pawConnect { id }`, `pawDisconnect { id }`, `pawForget { id }`, `pawRename { id, name }`, `pawAuto { id, on }`. Later: `pawRule…` for the rules and `pawArm { on }`.
+
+**Build order.**
+
+1. **Phase 1 (built, 2026-11-21):** `src/pawprint/` (`proto.rs` decoding and the vendor's commands, `store.rs` the saved list in `pawprints.json`, `backend.rs` the interface, `ble.rs` the real link over `btleplug` behind the `bluetooth` feature, `sim.rs` the simulator, `manager.rs` the task that keeps them), the messages above through the page's socket (`web.rs`), and the page's chip, rail card and sheet with pairing and live readings (`web/js/pawprint.js`). No rules, nothing that can change a level. 22 unit tests (the manager against the simulator: connecting by itself, a drop, a link gone quiet, disconnect holding it off, pairing, forgetting) and 3 end-to-end tests through the real socket. **The real Bluetooth backend has only been smoke-tested without a Pawprint awake** (it looks and finds nothing, with no error); connecting a real one through it is the next check.
+2. **Phase 2:** the rules engine (conditions, all/any, hold time), the actions as commands, the arm switch, the link-loss policy, the Pawprint limit, dry run, and the page's rules panel and editor.
+3. **Phase 3:** strength follows the reading, creep, the reaction test and lights, and the override precedence rule.
+
+**Still to check on a real Pawprint before relying on it:** that a saved Pawprint is found by itself shortly after power-on (every find so far followed the person holding the button); what the angle values are in physical units; what happens to the connection when the DG-LAB app takes the Pawprint back; how long a connection lasts; and that BlueZ gives the same behaviour for two Pawprints at once.
+
 ## 7. Open questions
 
 Resolved:

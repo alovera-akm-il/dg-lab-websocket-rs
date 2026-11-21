@@ -36,6 +36,8 @@ Everything has a default, and settings are saved in `~/.config/dg-lab-websocket/
 | `--max-intensity <n>` | Highest level the controller will ask for, 1 to 200, for this run |
 | `--override-mode temp\|step` | How overrides change the level (see below) |
 | `--log-dir <path>` | Where the log files go (default `~/.logs/dg-lab-websocket`) |
+| `--no-bluetooth` | Do not look for or connect to Pawprints |
+| `--sim-pawprint` | Use two simulated Pawprints instead of Bluetooth, to try the page without the hardware |
 
 Set `RUST_LOG=debug` for more detail (in the terminal and the log files).
 
@@ -102,10 +104,22 @@ Everything lives in `~/.config/dg-lab-websocket/` (private to you, mode 0700, fi
 | `sessions/*.json` | One saved session per file |
 | `overrides/*.json` | One override preset per file |
 | `workspace.json` | Where you left off: the playlists, session length and the known boxes. Restored stopped, never with a level |
+| `pawprints.json` | The Pawprints you have paired: Bluetooth address, your name for each, and whether it connects by itself |
 
 (The logs are kept separately, in `~/.logs/dg-lab-websocket/`.)
 
 Files are plain JSON, so you can copy, back up or edit them. One dropped in by hand is picked up the next time the program starts. A file that cannot be read is skipped and left exactly as it is.
+
+## Pawprints
+
+A Pawprint is DG-LAB's wireless button: it senses presses, movement and tilt. The console connects to Pawprints itself over Bluetooth (not through the DG-LAB app), keeps the ones you have paired, and shows their live readings. **Rules that act on a box come next** (`docs/RESEARCH.md`, section 6.16); today nothing a Pawprint does can change a level.
+
+- **Pair one.** Switch it on and hold its button until the three lights alternate white and blue. Click the **Pawprint** chip in the top bar, open the **Pawprints** tab, choose **Look for Pawprints**, then **Pair and save**. A Pawprint talks to one program at a time, so disconnect it in the DG-LAB app first.
+- **Saved by address.** Every Pawprint advertises the same name, so each is saved by its Bluetooth address, with a name you give it and a **Connect by itself** switch. A saved one is looked for every few seconds and connects when it switches on. **Identify** flashes its lights so you can tell which is which.
+- **Live readings.** The **Live readings** tab shows the button, movement (one number, no direction), the three tilt angles and the voltage input, ten times a second, for the last 30 seconds.
+- **If the link drops** the page says so and the console looks for it again. A link is counted as down after a second of silence once the system confirms it.
+
+It needs BlueZ (the `bluetooth` service) on the computer that runs the console, and building with Bluetooth needs the D-Bus development files (`libdbus-1-dev` on Debian and Ubuntu). To build without it: `cargo build --no-default-features`. `--sim-pawprint` shows the whole page without hardware.
 
 ## Control it from a terminal
 
@@ -169,7 +183,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-179 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
+207 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 
@@ -193,10 +207,11 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 | `src/logging.rs` | The rotating log files |
 | `src/protocol.rs`, `src/wave.rs`, `src/model.rs` | Device messages, the 24 waveforms, shared types |
 | `src/sim.rs`, `examples/sim_app.rs` | The simulated app |
+| `src/pawprint/` | Pawprints: the Bluetooth link, decoding, the saved list, the manager, and a simulator |
 | `scripts/` | `dgctl.py`, the terminal control, with its manual and tests; `service/`, the scripts that install the console as a systemd user service |
 | `web/` | The page: Bootstrap, jQuery and the font are vendored, so it works offline |
 | `docs/` | `DESIGN.md` and `RESEARCH.md` |
-| `mockups/` | Design mockups for things not built yet: the Pawprint button, and several boxes (`multibox.html` pages, and `multibox-live.html`, a working prototype); open the HTML file in a browser |
+| `mockups/` | Design mockups, opened in a browser: several boxes (`multibox.html`, `multibox-live.html`), and the Pawprint (`pawprint.html`, `pawprint-console.html`, and `multibox-pawprint.html`, the console page with Pawprint rules, which is the plan for the next step) |
 
 ## Licence
 

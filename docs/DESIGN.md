@@ -80,3 +80,7 @@ Plain words, active voice, sentence case. A control says what it does and keeps 
 ## Things the page stores
 
 Nothing important. Everything persistent lives on the server in `~/.config/dg-lab-websocket/` (see `RESEARCH.md`, 6.10). The browser keeps only a copy of the theme so the page does not flash while it loads.
+
+## Pawprints
+
+The wireless button is built in steps (`docs/RESEARCH.md`, section 6.16, and the mockups `mockups/pawprint-console.html` and `mockups/multibox-pawprint.html`). Built: pairing, saved Pawprints that connect by themselves, and live readings, in a chip in the top bar, a card in the left column and a sheet. Planned: rules that turn readings into the same commands the page sends, with an on/off switch that starts off, a limit on what the Pawprints may add, and a choice of what happens if a link drops. Nothing a Pawprint does can change a level yet, and when rules arrive they act only through the console's own commands, so every cap and the Stop button still apply.
