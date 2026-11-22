@@ -18,6 +18,7 @@ Read this once: the commands drive a device that delivers electric current to a 
 - [Writing times, levels and names](#writing-times-levels-and-names)
 - [Commands](#commands)
 - [Several boxes](#several-boxes)
+- [Pawprints and their rules](#pawprints-and-their-rules)
 - [Everything the page can do](#everything-the-page-can-do)
 - [Using it in scripts](#using-it-in-scripts)
 - [Exit codes](#exit-codes)
@@ -40,6 +41,7 @@ dgctl.py override A +10 8             # for 8 seconds, add 10 to channel A's lev
 dgctl.py stop                         # EMERGENCY STOP
 dgctl.py --detect                     # which devices are connected (exits 1 if none)
 dgctl.py boxes                        # with more than one box: which are there (then use --box, see Several boxes)
+dgctl.py paw                          # the Pawprints (wireless buttons): which are connected, and whether their rules are on
 ```
 
 Add an alias or put the folder on your `PATH` if you like: `alias dgctl='python3 ~/dg-lab-websocket-rs/scripts/dgctl.py'`. The examples below assume `dgctl.py` is runnable (`chmod +x` is already done, so `./scripts/dgctl.py status` works too).
@@ -66,6 +68,7 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 - **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
 - **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
 - **Loading never starts anything.** `load` and `session load` leave things stopped. A playlist holds no level; a **session** does: `session load` sets the base level of every channel of every connected box that the session has one for, held to the channel's limit. A load that would raise a level by more than 30 is refused unless you add `--yes`, like any other big raise, and says which channel.
+- **Pawprint rules start off, and `stop` does not switch them off.** A rule can change levels, so the switch (`paw arm`) is off every time the server starts, and a new rule is a **dry run** (it logs what it would do and sends nothing) until you give it `--live`. What the rules may add to a channel is capped by `paw limit` (default +25, at most 100, all rules and every layer of a stack together; a reduction is never limited), and the max intensity and each channel's own limit still apply on top. The console's `stop` sets everything to 0 but a rule can fire again after it: **`paw arm off` is how you stop the rules.** See [Pawprints and their rules](#pawprints-and-their-rules).
 - **Base levels follow the box.** When a box connects, its current level becomes the base, so a freshly connected box is never jerked to a stored value.
 
 ## Writing times, levels and names
@@ -106,6 +109,7 @@ Limits, the same as the page: an item lasts 5 seconds to 30 minutes, an override
 | `watch` | Live one-line progress that refreshes until Ctrl-C. Piped, it prints a new line when something changes. |
 | `playlist [A\|B\|both]` | The items of a playlist with the level each one outputs. `>` marks the one playing. |
 | `waveforms` | The 24 built-in waveforms (id, name, how long one repeat is). |
+| `paw` | The Pawprints, and whether their rules are on. `status` ends with a `Pawprints` line too (only when the server has any saved or any rule). See [Pawprints and their rules](#pawprints-and-their-rules). |
 | `saved` | Saved playlists, sessions and override presets. |
 
 The **circuit status** on each channel line is what the box reports about that channel's output: `no output`, `open circuit` (an electrode is off, a lead is unplugged or there is no contact), `normal`, `output fault` or `blocked`. It is shown only when the box has reported one, and it is information, not a warning: nothing is stopped because of it.
@@ -285,6 +289,96 @@ A box is **added** when it connects to the DG-LAB app, and **removed** with `for
 
 Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the `session` commands (start, pause, stop, save, load, clear) and `max` are about everything, not one box. Only the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
 
+## Pawprints and their rules
+
+A **Pawprint** is DG-LAB's small wireless button. It senses a press, how much it is moved, and three tilt angles. The console connects to it over Bluetooth, shows its live readings, and can run **rules** that turn those into commands: "when it is shaken, add 10 to channel A for 8 seconds", "when it is pressed three times, stop". Every action a rule takes is a command the page could send, so every cap and Stop still applies. `dgctl.py paw` does everything the page's Pawprint panel does. It needs a server that has Pawprint support (`paw` says so if not).
+
+```bash
+dgctl.py paw                                # the Pawprints, the switch, the limit, what happens if a link drops
+dgctl.py paw scan                           # look for one that is switched on: hold its button until the lights alternate white and blue
+dgctl.py paw pair 18:24:13:02:64:18         # save it (it then connects by itself whenever it is switched on)
+dgctl.py paw rename "Pawprint 1" Left wrist
+dgctl.py paw live                           # its readings, until Ctrl-C
+dgctl.py paw rule add "Shake up" --when shake:90/0.2 --do override:+10/8s --channel A --cooldown 0
+dgctl.py paw rule set 1 --do override:+15/8s --live    # an edit applies at once, even while the rule is running
+dgctl.py paw limit 40                       # the most the Pawprints may add to a channel
+dgctl.py paw arm on                         # switch the rules on (they are off every time the server starts)
+dgctl.py paw arm off                        # ...and off: this is how you stop the rules
+```
+
+A Pawprint is named by its name, its Bluetooth address, or a part of either that fits only one (`paw live main`, `paw identify 60:87`). When only one is saved you can leave it out. Every Pawprint is called `47L120300` by the hardware, so the console saves each by its address and gives it a name you can change.
+
+| Command | What it does |
+| --- | --- |
+| `paw` or `paw list [--json]` | The saved Pawprints (name, address, connected or not, battery, signal), whether the rules are on, the limit and the link-loss policy. |
+| `paw scan` | Looks for Pawprints that are switched on and not saved, for a few seconds, and prints each with its signal. A Pawprint already saved is marked. |
+| `paw pair <address>` | Saves a Pawprint, named `Pawprint 1`, `2`... It connects by itself from then on. |
+| `paw connect [p] [--wait S]` | Connects now (waits up to 20 s). `paw disconnect [p]` disconnects and keeps it disconnected until `connect`. `paw forget [p]` removes it. |
+| `paw rename <p> <name>` | Renames it (saved). |
+| `paw auto <p> on\|off` | Whether it connects by itself when switched on. |
+| `paw identify [p]` | Flashes its lights white for two seconds, to tell which one it is. Needs it connected. |
+| `paw live [p] [--seconds S] [--every S]` | Prints its readings: button, movement (one number with no direction, tops out at 127), the tilt angles x, y, z, and the voltage input. At most one line every 0.25 s. |
+| `paw arm on\|off` | The switch for rules. Off, they only log what they would do. **Off every time the server starts**, and a Pawprint connecting by itself never switches it on. Switching off also hands back anything a stack was holding. |
+| `paw limit [N]` | Shows or sets the most the Pawprints may add to a channel, 0 to 100 (default 25). It is saved with the Pawprint settings, and it is the range of the page's Change slider. It holds the total of all rules and every layer of a stack; lowering it brings a running stack down at once. A reduction is never limited. |
+| `paw loss [stop\|keep\|lower]` | What happens when the link to a Pawprint that has rules drops: stop everything (default), keep going and hand back what its rules added, or lower every channel by 10. |
+| `paw log [-n N]` | What the Pawprints and their rules did, oldest first. The server keeps the last 60. |
+| `paw rules [--json]` | Every rule, with its number, state, how often it fired, any stack it is holding, and its words. |
+| `paw rule add <name> ...` | Makes a rule. See below. |
+| `paw rule set <n> ...` | Changes a rule. It applies at once, even while the rule is running. |
+| `paw rule show <n>` | One rule in words and as JSON. `on`, `off`, `delete` and `try` do what they say; `try` runs it once as a dry run and shows what it would have done. |
+
+### Making a rule
+
+A rule has a **trigger** (`--when`), an **action** (`--do`) and what it is for (`--channel`, and `--box` for another box than the first). New rules are a **dry run** until `--live`.
+
+| `--when` | The Pawprint is... |
+| --- | --- |
+| `press` | pressed (once, as it goes down) |
+| `hold:2` | held for 2 s |
+| `multi:3/2` | pressed 3 times within 2 s |
+| `shake:90/0.2` | moving above 90 (1 to 126) for 0.2 s (the time is optional) |
+| `still:4/60` | moving below 4 for 60 s |
+| `tilt:x=-19..21,z<46` | tilted: per axis, `x=lo..hi` fires outside that range, `x>21` above, `x<-19` below. Axes you leave out are ignored. `paw live` shows the angles. |
+| `volt:60..100` | giving a voltage input outside the range (experimental on the Pawprint itself) |
+| `chance:30` | pressed, and a 30 in 100 chance comes up |
+
+Give `--when` more than once to combine triggers: all of them must hold (`--any` for any of them), together for `--span` seconds. A press beside other triggers counts for one second.
+
+| `--do` | The console... |
+| --- | --- |
+| `stop` | does what the Stop button does |
+| `pause`, `play`, `next`, `prev` | does that to the playlists of the box and channel the rule is for |
+| `session` | starts the session, or pauses it if it is running |
+| `override:+8/6s/TIDE` | adds 8 for 6 s with a waveform (default SHADE). A temporary change |
+| `follow:0..25` | while the trigger lasts, adds 0 to 25 extra, following the reading (just past the limit to the furthest) |
+| `cancel` | cancels the temporary change on that channel |
+| `bump:+2` | changes the base level by 2, and it stays |
+| `ramp:+1/2s/10` | adds 1 to the base level every 2 s while the trigger lasts, up to +10 |
+
+**Stacking.** For `override`, `bump` and `ramp`, a repeat of the **same kind of trigger** adds to what it already did, and the total is held to the limit (`paw limit`). A temporary change **adds the new change and starts its time again for the whole stack**: with +20 for each shake and a limit of 40, the second shake makes +40, for the full duration again, and a third stays at +40. A base-level change adds again on each repeat up to the limit; `ramp` carries on creeping from where it got to. The kind of trigger is the kinds in `--when`: two shake rules stack with each other, but a press rule never joins a shake rule's stack, and a temporary change from a different kind **replaces** the stack, as an override always replaced the one before it. `--no-stack` turns stacking off for a rule: a repeat replaces a temporary change, and a base-level change or a ramp adds once and then nothing, until the channel is back at 0. If you set an override of your own on a channel, stacking there stops and yours wins. **A rule's cooldown still applies**, so repeats only stack if `--cooldown` is short or 0.
+
+| Option | |
+| --- | --- |
+| `--from <p>` | The Pawprint the rule listens to (default: the only one). |
+| `--channel A\|B\|both` | The channel the action is for (default both). `--box <key>` names the box (default the first). |
+| `--cooldown S` | At most once every S seconds. `--max N`: no more than N times (0 = no limit). |
+| `--any`, `--all`, `--span S`, `--combine max\|avg` | How several triggers join, how long they hold together, and which reading `follow` takes. |
+| `--no-stack`, `--stack` | Stacking off or on (see above). `set` keeps what the rule had unless you say. |
+| `--live`, `--dry` | The rule acts, or only logs. `--live` is what takes a new rule out of its dry run. |
+| `--name <name>` | `set`: a new name. |
+
+```bash
+dgctl.py paw rule add "Panic stop" --when multi:3/2 --do stop                 # three presses in 2 s: stop
+dgctl.py paw rule add "Stand up" --when tilt:z<46 --do pause --channel both    # laid down, pause
+dgctl.py paw rule add "Harder" --when shake:90/0.2 --do override:+20/10s --cooldown 0 --live
+dgctl.py paw limit 40 && dgctl.py paw arm on                                   # two shakes in 10 s make +40
+dgctl.py paw rule set 3 --cooldown 5                                           # tune it while it runs
+dgctl.py paw rule try 3                                                        # what would it do?
+dgctl.py paw rules
+```
+
+If the server refuses a rule (a trigger with no conditions, no Pawprint to listen to) the command prints its reason and exits with 1. The server also cleans rules up (every number is brought into range), so `paw rules` can show slightly different numbers from the ones you typed.
+
 ## Everything the page can do
 
 Each action in the page and the command that does it:
@@ -311,6 +405,11 @@ Each action in the page and the command that does it:
 | Override: send, cancel | `override`, `override-cancel` |
 | Override presets: save, delete, use | `preset save`, `delete preset`, `preset run` |
 | Phone buttons (Settings) | `buttons`, `button` |
+| Pawprints: look, pair, connect, disconnect, forget, rename, connect by itself, identify | `paw scan`, `paw pair`, `paw connect`, `paw disconnect`, `paw forget`, `paw rename`, `paw auto`, `paw identify` |
+| Pawprint live readings | `paw live` |
+| Pawprint rules: the switch, the limit, the link-loss choice (Safety tab) | `paw arm`, `paw limit`, `paw loss` |
+| Pawprint rules: make, edit (applies live), switch, try, delete | `paw rule add`, `paw rule set`, `paw rule on`, `paw rule off`, `paw rule try`, `paw rule delete` |
+| What the Pawprints did (the log), the rules in words | `paw log`, `paw rules` |
 | Max intensity | `max` |
 | Theme, default item length | `theme`, `prefs` |
 | See the state | `status`, `watch`, `playlist`, `saved` |
@@ -362,6 +461,10 @@ Notes for scripts:
 | `Cannot reach the server at ...` | The server is not running, or the address or port is different. Use `--url` or `DGLAB_URL`. |
 | `... needs the box, and no app is connected. Nothing was sent.` | The phone's app has not paired. Scan the QR code on the page. |
 | `... the app is connected but the box is not.` | The app is paired but the box is not connected to the app over Bluetooth. |
+| `this server does not report Pawprints` | The server is older than the Pawprint support. Update it. |
+| `paw scan` finds nothing | The Pawprint is not advertising: hold its button until the three lights alternate white and blue, keep it near the computer, and disconnect it in the DG-LAB app first (a Pawprint talks to one program at a time). |
+| `paw connect` keeps trying | It has to be switched on and in range. A link that drops often is usually a weak signal: `paw list` shows the signal and any missed readings. |
+| `The rule was not saved: ...` (printed by `paw rule add` or `set`) | The server's reason: a rule needs one to six triggers and a Pawprint that is saved. |
 | `Sent, but the server's state did not change as expected.` | The server did not apply it. Run `status`, and check the server's terminal or its log in `~/.logs/dg-lab-websocket/`. Try a longer `--timeout` if the box is slow to answer. |
 | `would raise the level by N at once ... --yes` | The safety check on big raises. Check the number. |
 | A level looks lower than you set | The box has its own soft limit, or the max intensity is lower. `status` shows both. |
@@ -381,10 +484,12 @@ With more than one box the state has a `boxes` list as well, and `dgctl.py` poin
 
 The WebSocket client is about 100 lines of the standard library (RFC 6455: handshake check, masked frames, ping and pong, close, frames that arrive in pieces). The waveform list comes from `GET /data/waveforms.json`.
 
+The Pawprint commands use two more kinds of message on the same socket: `{"t":"pawprints", ...}` (the saved Pawprints, the rules, the switch, the limit, the link-loss choice and the log, sent whenever any of them changes) and `{"t":"paw","id","s":[button, movement, x, y, z, voltage]}` (a live reading, ten a second, sent only while a page or `paw live` is connected), and the commands `pawScan`, `pawPair`, `pawConnect`, `pawDisconnect`, `pawForget`, `pawRename`, `pawAuto`, `pawIdentify`, `pawArm`, `pawCap`, `pawLoss`, `pawRuleSave`, `pawRuleDelete`, `pawRuleToggle` and `pawRuleTry`. `paw rule add` builds the same rule JSON the page does and waits for the server's list to show it; `raw` can send any of them.
+
 ## Tests
 
 ```bash
 python3 scripts/test_dgctl.py
 ```
 
-They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent. They also cover `--detect` and `detect --json` (with devices, with none, and against a server that does not list them), forgetting a box (and refusing a connected one), sessions that hold every box's levels and playlists, the refusal of a multi-box session when a box is missing or was forgotten, the `--yes` check on a load that raises a level a lot, sessions without levels, and `session clear`. 65 tests.
+They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent. They also cover `--detect` and `detect --json` (with devices, with none, and against a server that does not list them), forgetting a box (and refusing a connected one), sessions that hold every box's levels and playlists, the refusal of a multi-box session when a box is missing or was forgotten, the `--yes` check on a load that raises a level a lot, sessions without levels, and `session clear`. For the Pawprint commands the fake console also holds a Pawprint list and rules, and the tests check what each command sends and says: scanning and pairing (and refusing a bad address before sending), naming a Pawprint by a part of its name or address, connecting, disconnecting and forgetting, the switch, the limit (and refusing one out of range), the link-loss choice, a server without Pawprints, reading every trigger and action word, making a rule as a dry run with the right box, channel and limits, refusing an incomplete one before anything is sent, showing the server's reason when it refuses one, editing only what was named (and keeping the stacking choice), listing rules in words with their stacks, and switching, trying and deleting them. 86 tests.

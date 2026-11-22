@@ -47,6 +47,20 @@ def make_state(link="ready"):
     }
 
 
+A1, A2 = "18:24:13:02:64:18", "18:24:13:02:60:87"
+
+
+def make_paw():
+    """What the server sends about Pawprints: one saved and connected, and a rule."""
+    return {"t": "pawprints", "backend": "simulator", "note": None, "armed": False, "cap": 25, "onLoss": "stop", "console": True,
+            "scan": {"running": False, "found": []},
+            "pawprints": [{"id": A1, "name": "Main Paw", "model": "47L120300", "auto": True, "status": "connected", "battery": 100, "rssi": None, "reports": 120, "missed": 0, "seenAgo": 0, "error": None}],
+            "rules": [], "log": []}
+
+
+FOUND = [{"addr": A2, "rssi": -62}, {"addr": A1, "rssi": -70}]
+
+
 def make_multi_state():
     """Two boxes: the first is also the top-level state, as the server sends it."""
     s = make_state()
@@ -77,8 +91,11 @@ def frame(opcode, payload, fin=True, chunks=None):
 
 
 class FakeConsole:
-    def __init__(self, link="ready", chunked=False, ping=False, pad=0, multi=False):
+    def __init__(self, link="ready", chunked=False, ping=False, pad=0, multi=False, paw=True):
         self.state = make_multi_state() if multi else make_state(link)
+        self.paw = make_paw() if paw else None
+        self.pending_scan = False
+        self.next_rule = 1
         self.received = []          # commands the client sent, as {"cmd","arg"}
         self.chunked, self.ping, self.pad = chunked, ping, pad
         self.sock = socket.socket()
@@ -133,6 +150,10 @@ class FakeConsole:
                         self.received.append(msg)
                         self.apply(msg["cmd"], msg["arg"])
                         self.push(conn)
+                        if self.pending_scan:
+                            self.pending_scan = False
+                            self.paw["scan"] = {"running": False, "found": FOUND}
+                            self.push(conn)
                 data = conn.recv(4096)
                 if not data:
                     return
@@ -163,6 +184,8 @@ class FakeConsole:
         if self.pad:
             msg["pad"] = "x" * self.pad
         data = frame(0x1, json.dumps(msg).encode())
+        if self.paw is not None:
+            data += frame(0x1, json.dumps(self.paw).encode())
         if self.chunked:
             for i in range(0, len(data), 7):
                 conn.sendall(data[i:i + 7])
@@ -176,7 +199,60 @@ class FakeConsole:
             return self.state
         return next((b for b in boxes if b["key"] == arg.get("box")), boxes[0])
 
+    def log(self, kind, text):
+        self.paw["log"].insert(0, {"at": 1700000000 + len(self.paw["log"]), "kind": kind, "text": text})
+
+    def apply_paw(self, cmd, arg):
+        p = self.paw
+        dev = lambda: next((d for d in p["pawprints"] if d["id"] == arg.get("id")), None)
+        if cmd == "pawScan":
+            p["scan"] = {"running": True, "found": []}
+            self.pending_scan = True
+        elif cmd == "pawPair":
+            if not any(d["id"] == arg["addr"] for d in p["pawprints"]):
+                p["pawprints"].append({"id": arg["addr"], "name": "Pawprint %d" % (len(p["pawprints"]) + 1), "model": "47L120300", "auto": True, "status": "connecting", "battery": None, "rssi": None, "reports": 0, "missed": 0, "seenAgo": None, "error": None})
+        elif cmd == "pawConnect":
+            dev()["status"] = "connected"
+        elif cmd == "pawDisconnect":
+            dev()["status"] = "seen"
+        elif cmd == "pawForget":
+            p["pawprints"] = [d for d in p["pawprints"] if d["id"] != arg["id"]]
+        elif cmd == "pawRename":
+            dev()["name"] = arg["name"][:40]
+        elif cmd == "pawAuto":
+            dev()["auto"] = arg["on"]
+        elif cmd == "pawArm":
+            p["armed"] = arg["on"]
+        elif cmd == "pawCap":
+            p["cap"] = max(0, min(100, arg["value"]))
+        elif cmd == "pawLoss":
+            p["onLoss"] = arg["mode"]
+        elif cmd == "pawRuleSave":
+            r = dict(arg["rule"])
+            if not p["pawprints"]:
+                return self.log("blocked", "The rule was not saved: there is no paired Pawprint for it to listen to")
+            if not r["when"]["conds"]:
+                return self.log("blocked", "The rule was not saved: a rule needs between one and six conditions")
+            old = next((x for x in p["rules"] if x["id"] == r.get("id") and r.get("id")), None)
+            if old:
+                r["on"], r["rt"] = old["on"], old["rt"]
+                p["rules"][p["rules"].index(old)] = r
+            else:
+                r["id"], r["rt"] = self.next_rule, {"active": False, "fired": 0, "lastAgo": None, "stack": None}
+                self.next_rule += 1
+                r["on"] = True
+                p["rules"].append(r)
+        elif cmd == "pawRuleToggle":
+            next(x for x in p["rules"] if x["id"] == arg["id"])["on"] = arg["on"]
+        elif cmd == "pawRuleDelete":
+            p["rules"] = [x for x in p["rules"] if x["id"] != arg["id"]]
+        elif cmd == "pawRuleTry":
+            r = next(x for x in p["rules"] if x["id"] == arg["id"])
+            self.log("dry", "%s: would do it (tried as a dry run, nothing sent)" % r["name"])
+
     def apply(self, cmd, arg):
+        if cmd.startswith("paw") and self.paw is not None:
+            return self.apply_paw(cmd, arg)
         s = self.target(arg)
         if cmd == "stopBox":
             for c in "AB":
@@ -521,6 +597,8 @@ class Coverage(unittest.TestCase):
         "play", "pause", "halt", "next", "prev", "jump", "mode", "add", "remove", "move", "update", "clear", "save", "load",
         "saveSession", "loadSession", "saveOverride", "deleteSaved", "sessionStart", "sessionPause", "sessionStop",
         "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs", "setButton",
+        "pawScan", "pawPair", "pawConnect", "pawDisconnect", "pawForget", "pawRename", "pawAuto", "pawIdentify", "pawArm", "pawCap", "pawLoss",
+        "pawRuleSave", "pawRuleDelete", "pawRuleToggle", "pawRuleTry",
     }
 
     def test_every_page_command_is_reachable(self):
@@ -795,6 +873,253 @@ class ClearingTheSession(unittest.TestCase):
         c = FakeConsole()
         self.addCleanup(c.close)
         self.assertEqual(run(["session", "clear"], c)[0], 0)
+
+
+class PawprintParsing(unittest.TestCase):
+    def test_triggers(self):
+        pc = dgctl.parse_cond
+        self.assertEqual(pc("press"), {"type": "press"})
+        self.assertEqual(pc("hold:3"), {"type": "hold", "n": 3})
+        self.assertEqual(pc("multi:3/2s"), {"type": "multi", "n": 3, "within": 2})
+        self.assertEqual(pc("shake:90"), {"type": "shake", "thr": 90, "hold": 0})
+        self.assertEqual(pc("shake:90/0.2"), {"type": "shake", "thr": 90, "hold": 0.2})
+        self.assertEqual(pc("still:4/60"), {"type": "still", "thr": 4, "secs": 60})
+        self.assertEqual(pc("volt:60..100"), {"type": "volt", "lo": 60, "hi": 100})
+        self.assertEqual(pc("chance:30"), {"type": "chance", "p": 30})
+
+    def test_a_tilt_is_per_axis_and_each_axis_says_which_way(self):
+        c = dgctl.parse_cond("tilt:x=-19..21,z<46")
+        x, y, z = c["ax"]
+        self.assertEqual((x["on"], x["dir"], x["lo"], x["hi"]), (True, "out", -19, 21))
+        self.assertFalse(y["on"])
+        self.assertEqual((z["on"], z["dir"], z["lo"]), (True, "below", 46))
+        up = dgctl.parse_cond("tilt:x>21")["ax"][0]
+        self.assertEqual((up["dir"], up["hi"]), ("above", 21))
+
+    def test_bad_triggers_are_refused(self):
+        for text in ("flap", "tilt", "tilt:q=1..2", "volt:60", "shake:fast", "hold:long", "multi:1/2/3"):
+            with self.assertRaises(dgctl.Usage, msg=text):
+                dgctl.parse_cond(text)
+
+    def test_actions(self):
+        class Con:
+            def waveforms(self):
+                return WAVES
+        a = lambda text, stack=True: dgctl.parse_act(Con(), text, stack)
+        self.assertEqual(a("stop"), {"type": "stop"})
+        self.assertEqual(a("cancel"), {"type": "cancelov"})
+        self.assertEqual(a("override:+8/6s/tide"), {"type": "override", "delta": 8, "dur": 6, "wf": "TIDE", "stack": True})
+        self.assertEqual(a("override:-5/10", False), {"type": "override", "delta": -5, "dur": 10, "wf": "SHADE", "stack": False})
+        self.assertEqual(a("follow:0..25"), {"type": "follow", "min": 0, "max": 25})
+        self.assertEqual(a("bump:+2"), {"type": "bump", "delta": 2, "stack": True})
+        self.assertEqual(a("ramp:+1/2s/10"), {"type": "ramp", "delta": 1, "every": 2, "upto": 10, "stack": True})
+        for text in ("explode", "override", "override:+8/0", "ramp:+1", "follow:x"):
+            with self.assertRaises(dgctl.Usage, msg=text):
+                a(text)
+
+
+class Pawprints(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole()
+        self.addCleanup(self.c.close)
+
+    def paw_cmds(self):
+        return [m["cmd"] for m in self.c.received if m["cmd"].startswith("paw")]
+
+    def test_status_has_a_pawprint_line(self):
+        code, out, _ = run(["status"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Pawprints 1 of 1 connected: Main Paw; rules off (0, the Pawprints may add at most +25)", out)
+
+    def test_paw_lists_them_and_the_switch_and_the_limit(self):
+        code, out, _ = run(["paw"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Main Paw  " + A1 + "  connected, battery 100%", out)
+        self.assertIn("OFF: they only log what they would do", out)
+        self.assertIn("at most +25 to a channel", out)
+        self.assertIn("If a link drops: stop everything", out)
+        self.assertEqual(self.paw_cmds(), [], "listing sends nothing")
+        data = json.loads(run(["paw", "list", "--json"], self.c)[1])
+        self.assertEqual(data["cap"], 25)
+
+    def test_scan_shows_what_it_found_and_how_to_pair_it(self):
+        code, out, _ = run(["paw", "scan"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("%s  -62 dBm  (new: `paw pair %s`)" % (A2, A2), out)
+        self.assertIn("%s  -70 dBm  (already saved)" % A1, out)
+
+    def test_pair_saves_it_and_a_bad_address_is_refused_before_sending(self):
+        code, out, _ = run(["paw", "pair", A2.lower()], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.received[-1], {"cmd": "pawPair", "arg": {"addr": A2}})
+        self.assertIn('Saved %s as "Pawprint 2"' % A2, out)
+        n = len(self.c.received)
+        code, _, err = run(["paw", "pair", "nonsense"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertEqual(len(self.c.received), n)
+
+    def test_a_pawprint_is_named_by_name_address_or_a_part_of_one_or_not_at_all(self):
+        run(["paw", "pair", A2], self.c)
+        self.assertEqual(run(["paw", "rename", "main", "Left", "wrist"], self.c)[0], 0)
+        self.assertEqual(self.c.received[-1], {"cmd": "pawRename", "arg": {"id": A1, "name": "Left wrist"}})
+        self.assertEqual(run(["paw", "auto", "60:87", "off"], self.c)[0], 0)
+        self.assertEqual(self.c.received[-1], {"cmd": "pawAuto", "arg": {"id": A2, "on": False}})
+        code, _, err = run(["paw", "identify"], self.c)           # two saved: it has to be named
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("name the Pawprint", err)
+        code, _, err = run(["paw", "identify", "zzz"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("no saved Pawprint is called", err)
+
+    def test_connect_disconnect_forget_identify(self):
+        self.assertEqual(run(["paw", "disconnect"], self.c)[0], 0)
+        self.assertEqual(self.c.paw["pawprints"][0]["status"], "seen")
+        code, _, err = run(["paw", "identify"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("is not connected", err)
+        self.assertNotIn("pawIdentify", self.paw_cmds())
+        code, out, _ = run(["paw", "connect"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("is connected", out)
+        self.assertEqual(run(["paw", "identify"], self.c)[0], 0)
+        self.assertEqual(self.c.received[-1], {"cmd": "pawIdentify", "arg": {"id": A1}})
+        self.assertEqual(run(["paw", "forget"], self.c)[0], 0)
+        self.assertEqual(self.c.paw["pawprints"], [])
+
+    def test_the_switch_the_limit_and_the_loss_policy(self):
+        code, out, _ = run(["paw", "arm", "on"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.c.paw["armed"])
+        self.assertIn("The console's `stop` does not switch them off", out)
+        self.assertEqual(run(["paw", "arm", "off"], self.c)[0], 0)
+        self.assertFalse(self.c.paw["armed"])
+        self.assertIn("at most +25", run(["paw", "limit"], self.c)[1])
+        code, out, _ = run(["paw", "limit", "40"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.c.paw["cap"], 40)
+        n = len(self.c.received)
+        self.assertEqual(run(["paw", "limit", "150"], self.c)[0], dgctl.EXIT_USAGE)
+        self.assertEqual(len(self.c.received), n, "nothing sent for a limit out of range")
+        self.assertEqual(run(["paw", "loss", "keep"], self.c)[0], 0)
+        self.assertEqual(self.c.paw["onLoss"], "keep")
+        self.assertIn("keep going", run(["paw", "loss"], self.c)[1])
+
+    def test_a_server_without_pawprints_says_so_and_sends_nothing(self):
+        c = FakeConsole(paw=False)
+        self.addCleanup(c.close)
+        code, _, err = run(["paw", "arm", "on"], c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("does not report Pawprints", err)
+        self.assertEqual([m for m in c.received if m["cmd"].startswith("paw")], [])
+        self.assertNotIn("Pawprints", run(["status"], c)[1])
+
+
+class PawprintRules(unittest.TestCase):
+    def setUp(self):
+        self.c = FakeConsole(multi=True)
+        self.addCleanup(self.c.close)
+
+    def saved(self):
+        return [m["arg"]["rule"] for m in self.c.received if m["cmd"] == "pawRuleSave"]
+
+    def test_a_rule_is_added_as_a_dry_run_that_listens_to_the_only_pawprint_and_acts_on_the_first_box(self):
+        code, out, _ = run(["paw", "rule", "add", "Shake up", "--when", "shake:90/0.2", "--do", "override:+10/8s/tide", "--channel", "A"], self.c)
+        self.assertEqual(code, 0, out)
+        r = self.saved()[0]
+        self.assertEqual((r["name"], r["src"], r["to"], r["lim"]), ("Shake up", A1, {"box": "box-1", "ch": "A"}, {"cool": 0, "max": 0, "dry": True}))
+        self.assertEqual(r["when"]["conds"], [{"type": "shake", "thr": 90, "hold": 0.2}])
+        self.assertEqual(r["then"], {"type": "override", "delta": 10, "dur": 8, "wf": "TIDE", "stack": True})
+        self.assertIn('Rule 1 "Shake up" saved.', out)
+        self.assertIn("adding up when the same kind of trigger repeats", out)
+        self.assertIn("It is a dry run", out)
+        self.assertIn("Pawprint rules are switched off", out)
+
+    def test_options_set_the_box_the_cooldown_the_limits_and_whether_it_acts_or_stacks(self):
+        code, out, _ = run(["--box", "box-2", "paw", "rule", "add", "Up", "--when", "press", "--when", "shake:60", "--any", "--span", "1", "--do", "bump:+3",
+                            "--cooldown", "5", "--max", "10", "--no-stack", "--live"], self.c)
+        self.assertEqual(code, 0, out)
+        r = self.saved()[0]
+        self.assertEqual(r["to"]["box"], "box-2")
+        self.assertEqual((r["when"]["mode"], r["when"]["span"], len(r["when"]["conds"])), ("any", 1.0, 2))
+        self.assertEqual(r["then"], {"type": "bump", "delta": 3, "stack": False})
+        self.assertEqual((r["lim"]["cool"], r["lim"]["max"], r["lim"]["dry"]), (5.0, 10, False))
+        self.assertNotIn("It is a dry run", out)
+        self.assertIn("once", out)
+
+    def test_a_rule_that_is_incomplete_or_cannot_be_understood_is_refused_before_sending(self):
+        n = len(self.c.received)
+        for argv in (["add", "X"], ["add", "X", "--when", "press"], ["add", "X", "--when", "flap", "--do", "stop"], ["add", "X", "--when", "press", "--do", "explode"],
+                     ["add", "X", "--when", "press", "--do", "override:+5/0"], ["add"]):
+            code, _, err = run(["paw", "rule"] + argv, self.c)
+            self.assertEqual(code, dgctl.EXIT_USAGE, argv)
+        self.assertEqual(len(self.c.received), n)
+
+    def test_the_servers_reason_is_shown_when_it_refuses_a_rule(self):
+        self.c.paw["pawprints"] = []
+        code, _, err = run(["paw", "rule", "add", "X", "--when", "press", "--do", "stop"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("no Pawprint is saved", err)
+
+    def test_an_edit_changes_only_what_it_names_and_keeps_the_rest(self):
+        run(["paw", "rule", "add", "Up", "--when", "shake:90", "--do", "override:+10/8s", "--no-stack", "--cooldown", "30"], self.c)
+        code, out, _ = run(["paw", "rule", "set", "1", "--cooldown", "0"], self.c)
+        self.assertEqual(code, 0, out)
+        r = self.saved()[1]
+        self.assertEqual(r["id"], 1)
+        self.assertEqual(r["lim"]["cool"], 0.0)
+        self.assertEqual(r["then"]["delta"], 10)
+        self.assertIn("updated (it applies at once", out)
+        # a new action keeps the choice about stacking unless it is changed
+        run(["paw", "rule", "set", "1", "--do", "override:+15/8s"], self.c)
+        self.assertEqual(self.saved()[2]["then"], {"type": "override", "delta": 15, "dur": 8, "wf": "SHADE", "stack": False})
+        run(["paw", "rule", "set", "1", "--stack"], self.c)
+        self.assertEqual(self.saved()[3]["then"]["stack"], True)
+        run(["paw", "rule", "set", "1", "--live"], self.c)
+        self.assertEqual(self.saved()[4]["lim"]["dry"], False)
+        code, out, _ = run(["paw", "rule", "set", "1", "--live"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("already like that", out)
+
+    def test_stacking_is_not_for_every_action(self):
+        run(["paw", "rule", "add", "Stop", "--when", "multi:3/2", "--do", "stop"], self.c)
+        n = len(self.c.received)
+        code, _, err = run(["paw", "rule", "set", "1", "--no-stack"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("stacking is for", err)
+        self.assertEqual(len(self.c.received), n)
+
+    def test_rules_are_listed_in_words_switched_tried_and_deleted(self):
+        run(["paw", "rule", "add", "Panic stop", "--when", "multi:3/2", "--do", "stop"], self.c)
+        code, out, _ = run(["paw", "rules"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("#1  Panic stop  [dry run, fired 0 times]", out)
+        self.assertIn("When the button is pressed 3 times within 2 s, stop everything.", out)
+        self.assertEqual(run(["paw", "rule", "off", "1"], self.c)[0], 0)
+        self.assertFalse(self.c.paw["rules"][0]["on"])
+        self.assertIn("[off, dry run,", run(["paw", "rules"], self.c)[1])
+        self.assertEqual(run(["paw", "rule", "on", "1"], self.c)[0], 0)
+        code, out, _ = run(["paw", "rule", "try", "1"], self.c)
+        self.assertEqual(code, 0, out)
+        self.assertIn("tried as a dry run, nothing sent", out)
+        code, out, _ = run(["paw", "log"], self.c)
+        self.assertIn("would do it", out)
+        self.assertEqual(run(["paw", "rule", "delete", "1"], self.c)[0], 0)
+        self.assertEqual(self.c.paw["rules"], [])
+        code, _, err = run(["paw", "rule", "delete", "7"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+        self.assertIn("there is no rule 7", err)
+
+    def test_options_belong_to_add_and_set_only(self):
+        run(["paw", "rule", "add", "Up", "--when", "press", "--do", "stop"], self.c)
+        code, _, err = run(["paw", "rule", "on", "1", "--cooldown", "5"], self.c)
+        self.assertEqual(code, dgctl.EXIT_USAGE)
+
+    def test_rules_show_what_stacking_has_done(self):
+        run(["paw", "rule", "add", "Up", "--when", "shake:90", "--do", "override:+10/8s"], self.c)
+        self.c.paw["rules"][0]["rt"].update(fired=3, stack={"layers": 3, "total": 30})
+        self.assertIn("fired 3 times, stacked 3 deep, +30", run(["paw", "rules"], self.c)[1])
+        self.c.paw["rules"][0]["rt"].update(stack={"layers": 2, "total": 8, "permanent": True})
+        self.assertIn("added +8 in 2 steps", run(["paw", "rules"], self.c)[1])
 
 
 if __name__ == "__main__":

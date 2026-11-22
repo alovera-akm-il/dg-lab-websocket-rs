@@ -125,7 +125,7 @@ It needs BlueZ (the `bluetooth` service) on the computer that runs the console, 
 
 ## Control it from a terminal
 
-`scripts/dgctl.py` does everything the page does, from the command line: levels, playlists, sessions, overrides, saved files, the emergency stop. It is a single Python file with no dependencies.
+`scripts/dgctl.py` does everything the page does, from the command line: levels, playlists, sessions, overrides, saved files, the emergency stop, and the Pawprints (pairing, live readings, and making and editing rules: `dgctl.py paw`). It is a single Python file with no dependencies.
 
 ```bash
 python3 scripts/dgctl.py --detect      # which devices are connected
