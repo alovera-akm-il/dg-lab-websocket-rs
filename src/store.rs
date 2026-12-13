@@ -13,6 +13,7 @@ use tracing::warn;
 
 use crate::{
     config::{ConfigDir, IndexEntry, write_json},
+    hold::HoldSettings,
     model::{Mode, SavedEntry},
 };
 
@@ -72,6 +73,9 @@ pub struct SavedSession {
     /// The other boxes. `A` and `B` above are the first box's, as older versions wrote them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<SavedBox>,
+    /// The Defer and Cooldown settings. Absent in a session saved before there were any; loading leaves them alone then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<HoldSettings>,
 }
 
 impl SavedSession {

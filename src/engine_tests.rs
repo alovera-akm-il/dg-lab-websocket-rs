@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::store::Library;
+use crate::{
+    hold::{HoldSettings, Side},
+    store::Library,
+};
 
 const APP: &str = "app1";
 const SLOT: &str = "slot-0";
@@ -1441,3 +1444,504 @@ fn what_the_app_sends_that_nothing_uses_is_written_to_the_log_once_not_lost() {
     assert_eq!(s.state()["link"], "ready", "none of it disturbs the box");
 }
 
+
+// ---------- Backoff, Defer and Cooldown ----------
+
+/// Base 40 on A and 30 on B, and on each a 200 s item at +50 followed by a 200 s item at +30, playing.
+fn holding_rig() -> Sim {
+    let mut s = Sim::new();
+    s.attach(40, 30);
+    for ch in ["A", "B"] {
+        s.add(ch, "TIDE", 200, 50);
+        s.add(ch, "PULSE", 200, 30);
+    }
+    s.ui("play", json!({}));
+    s.run(1000);
+    assert_eq!(s.levels, [90, 80]);
+    s
+}
+
+fn press_hold(s: &mut Sim, kind: &str) {
+    s.ui("holdPress", json!({ "kind": kind }));
+}
+
+fn hold_of(s: &Sim, ch: &str) -> Value {
+    s.state()["channels"][ch]["hold"].clone()
+}
+
+#[test]
+fn backoff_is_off_at_once_for_a_minute_then_at_base_until_the_item_ends() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "backoff");
+    assert_eq!(s.levels, [0, 0], "off the moment it is pressed");
+    assert_eq!((s.ops(7, 0).len(), s.ops(7, 1).len()), (1, 1), "set to 0 outright");
+    s.run(59_000);
+    assert_eq!(s.levels, [0, 0]);
+    s.run(2000);
+    assert_eq!(s.levels, [40, 30], "straight to base, with no climb");
+    assert!(hold_of(&s, "A").is_null());
+    assert_eq!(s.state()["channels"]["A"]["atBase"], true);
+    s.run(130_000);
+    assert_eq!(s.levels, [40, 30], "and it stays there for the rest of the item");
+    s.run(10_000);
+    assert_eq!(s.levels, [70, 60], "the next item plays at its own level");
+    assert_eq!(s.state()["channels"]["A"]["atBase"], false);
+    assert_eq!(s.pl("A")["status"], "playing", "the playlist never stopped");
+}
+
+#[test]
+fn backoff_ends_with_its_item_but_is_always_off_for_ten_seconds() {
+    let mut s = holding_rig();
+    s.run(194_000); // 5 s of the item left
+    press_hold(&mut s, "backoff");
+    s.run(8000);
+    assert_eq!(s.levels, [0, 0], "the item has ended, but ten seconds have not passed");
+    s.run(2500);
+    assert_eq!(s.levels, [70, 60], "straight to the next item");
+
+    let mut s = holding_rig();
+    s.run(159_000); // 40 s left, so the item ends during the lockout, well past the minimum
+    press_hold(&mut s, "backoff");
+    s.run(39_000);
+    assert_eq!(s.levels, [0, 0]);
+    s.run(1500);
+    assert_eq!(s.levels, [70, 60], "released as the item ends");
+}
+
+#[test]
+fn defer_drops_below_where_the_channel_is_at_once_and_climbs_back_along_an_s_curve() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels, [70, 60], "20 below where each channel was, not below its base");
+    assert_eq!(hold_of(&s, "A")["kind"], "defer");
+    s.run(59_000);
+    assert_eq!(s.levels, [70, 60]);
+    s.run(1000 + 3000);
+    assert!((70..73).contains(&s.levels[0]), "slow at first: {}", s.levels[0]);
+    s.run(12_000);
+    assert!(s.levels[0].abs_diff(80) <= 1, "half way at 15 s: {}", s.levels[0]);
+    s.run(16_000);
+    assert_eq!(s.levels, [90, 80]);
+    assert!(hold_of(&s, "A").is_null());
+}
+
+#[test]
+fn defer_can_go_above_and_never_below_zero() {
+    let mut s = holding_rig();
+    s.ui("setHolds", json!({ "dir": "above", "amount": 15 }));
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels, [105, 95]);
+
+    let mut s = holding_rig();
+    s.ui("setHolds", json!({ "amount": 50 }));
+    s.ui("bump", json!({ "ch": "A", "delta": -40 }));
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels, [0, 30], "A was at 50 and B at 80");
+}
+
+#[test]
+fn cooldown_holds_at_base_then_climbs_back() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "cooldown");
+    assert_eq!(s.levels, [40, 30]);
+    s.run(89_000);
+    assert_eq!(s.levels, [40, 30]);
+    s.run(16_000);
+    assert!(s.levels[0].abs_diff(65) <= 2, "{}", s.levels[0]);
+    s.run(16_000);
+    assert_eq!(s.levels, [90, 80]);
+}
+
+#[test]
+fn cooldown_never_raises_a_channel_that_is_below_base() {
+    let mut s = Sim::new();
+    s.attach(40, 30);
+    s.add("A", "TIDE", 300, -25);
+    s.ui("play", json!({}));
+    s.run(1000);
+    assert_eq!(s.levels[0], 15);
+    press_hold(&mut s, "cooldown");
+    assert_eq!(s.levels[0], 15);
+    s.run(125_000);
+    assert_eq!(s.levels[0], 15);
+}
+
+#[test]
+fn an_item_that_ends_releases_a_defer_or_cooldown_straight_to_the_next_level() {
+    for kind in ["defer", "cooldown"] {
+        let mut s = holding_rig();
+        s.run(169_000); // 30 s of the item left
+        press_hold(&mut s, kind);
+        s.run(29_000);
+        assert!(!hold_of(&s, "A").is_null(), "{kind}");
+        s.run(1500);
+        assert_eq!(s.levels, [70, 60], "{kind}");
+        assert!(hold_of(&s, "A").is_null() && hold_of(&s, "B").is_null(), "{kind}");
+    }
+}
+
+#[test]
+fn each_channel_is_released_when_its_own_item_ends() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "cooldown");
+    s.ui("next", json!({ "ch": "A" }));
+    assert_eq!(s.levels, [70, 30], "A skipped to its next item, B is still held");
+    assert!(hold_of(&s, "A").is_null() && !hold_of(&s, "B").is_null());
+}
+
+#[test]
+fn skipping_or_going_back_counts_as_the_item_ending() {
+    for (cmd, arg) in [("next", json!({ "ch": "A" })), ("prev", json!({ "ch": "A" })), ("jump", json!({ "ch": "A", "index": 1 }))] {
+        let mut s = holding_rig();
+        press_hold(&mut s, "defer");
+        s.ui(cmd, arg);
+        assert!(hold_of(&s, "A").is_null(), "{cmd}");
+    }
+    // editing the list around the item that is playing does not end it
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    s.add("A", "PULSE", 30, 0);
+    s.ui("mode", json!({ "ch": "A", "mode": "shuffle" }));
+    assert!(!hold_of(&s, "A").is_null());
+    assert_eq!(s.levels[0], 70);
+}
+
+#[test]
+fn a_change_to_the_settings_applies_to_a_hold_that_is_running() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    s.ui("setHolds", json!({ "amount": 5 }));
+    assert_eq!(s.levels, [85, 75]);
+    s.run(20_000);
+    s.ui("setHolds", json!({ "dur": 10 }));
+    s.run(200);
+    assert_eq!(hold_of(&s, "A")["phase"], "ramp", "its new time is over, so it climbs rather than jumping");
+    assert!(s.levels[0] < 87, "{}", s.levels[0]);
+    s.run(30_000);
+    assert_eq!(s.levels[0], 90);
+}
+
+#[test]
+fn a_shorter_cooldown_chosen_part_way_starts_the_climb_from_the_beginning() {
+    let mut s = holding_rig();
+    s.ui("setHolds", json!({ "cool": 180 }));
+    press_hold(&mut s, "cooldown");
+    s.run(125_000);
+    s.ui("setHolds", json!({ "cool": 90 }));
+    s.run(1000);
+    assert_eq!(hold_of(&s, "A")["phase"], "ramp");
+    assert!(s.levels[0] < 45, "no jump: {}", s.levels[0]);
+}
+
+#[test]
+fn backoff_outranks_cooldown_which_outranks_defer() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "cooldown");
+    press_hold(&mut s, "defer");
+    assert_eq!(hold_of(&s, "A")["kind"], "cooldown");
+    press_hold(&mut s, "backoff");
+    assert_eq!((hold_of(&s, "A")["kind"].clone(), s.levels), (json!("backoff"), [0, 0]));
+    press_hold(&mut s, "cooldown");
+    press_hold(&mut s, "defer");
+    assert_eq!(hold_of(&s, "A")["kind"], "backoff");
+    s.run(30_000);
+    press_hold(&mut s, "backoff");
+    s.run(45_000);
+    assert_eq!(s.levels, [0, 0], "pressing it again starts its minute again");
+}
+
+#[test]
+fn stop_ends_everything_but_a_backoff_which_keeps_counting() {
+    for (stop, arg) in [("stopAll", json!({})), ("sessionStop", json!({})), ("halt", json!({}))] {
+        let mut s = holding_rig();
+        press_hold(&mut s, "backoff");
+        s.ui(stop, arg);
+        assert_eq!(hold_of(&s, "A")["free"], true, "{stop}");
+        s.run(20_000);
+        s.ui("bump", json!({ "ch": "A", "delta": 5 }));
+        s.ui("play", json!({ "ch": "A" }));
+        s.ui("next", json!({ "ch": "A" }));
+        s.run(5000);
+        assert_eq!(s.levels[0], 0, "{stop}: nothing raises it, and no item cuts it short");
+        s.run(36_000);
+        assert!(hold_of(&s, "A").is_null(), "{stop}");
+        assert_eq!(s.state()["channels"]["A"]["atBase"], true, "{stop}: what was started since ends the lockout at base too");
+        // Stop all set the base to 0; stopping the session or a channel leaves it
+        assert_eq!(s.levels[0], if stop == "stopAll" { 0 } else { 40 }, "{stop}");
+    }
+    for kind in ["defer", "cooldown"] {
+        let mut s = holding_rig();
+        press_hold(&mut s, kind);
+        s.ui("stopAll", json!({}));
+        assert!(hold_of(&s, "A").is_null(), "{kind}");
+        assert_eq!(s.levels, [0, 0], "{kind}");
+    }
+}
+
+#[test]
+fn a_session_that_reaches_its_length_ends_the_holds() {
+    let mut s = holding_rig();
+    s.ui("halt", json!({}));
+    s.ui("sessionLength", json!({ "length": 60 }));
+    s.ui("sessionStart", json!({}));
+    s.run(50_000);
+    press_hold(&mut s, "defer");
+    s.run(11_000);
+    assert!(hold_of(&s, "A").is_null());
+    assert_eq!(s.state()["session"]["status"], "finished");
+}
+
+#[test]
+fn ending_early_climbs_back_from_a_defer_or_cooldown() {
+    for (kind, held) in [("defer", 70), ("cooldown", 40)] {
+        let mut s = holding_rig();
+        press_hold(&mut s, kind);
+        s.run(5000);
+        s.ui("holdEnd", json!({}));
+        assert_eq!(hold_of(&s, "A")["phase"], "ramp", "{kind}");
+        assert_eq!(s.levels[0], held, "{kind}: it climbs, it does not jump");
+        assert_eq!(hold_of(&s, "A")["canEnd"], false, "{kind}");
+        s.run(31_000);
+        assert_eq!(s.levels, [90, 80], "{kind}");
+    }
+}
+
+#[test]
+fn a_backoff_can_be_ended_early_only_after_ten_seconds_and_goes_to_base() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "backoff");
+    s.run(9000);
+    assert_eq!(hold_of(&s, "A")["canEnd"], false);
+    s.ui("holdEnd", json!({}));
+    assert_eq!(s.levels, [0, 0]);
+    s.run(1500);
+    assert_eq!(hold_of(&s, "A")["canEnd"], true);
+    s.ui("holdEnd", json!({}));
+    assert_eq!(s.levels, [40, 30]);
+    assert_eq!(s.state()["channels"]["A"]["atBase"], true);
+    s.run(100_000);
+    assert_eq!(s.levels, [40, 30]);
+}
+
+#[test]
+fn nothing_raises_a_held_channel_but_the_base_can_still_come_down() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "cooldown");
+    s.ui("bump", json!({ "ch": "A", "delta": 5 }));
+    assert_eq!(s.state()["notice"]["text"], "Channel A is held by Cooldown, so nothing can raise it yet.");
+    s.ui("intensity", json!({ "ch": "A", "target": 100 }));
+    s.ui("override", json!({ "ch": "AB", "delta": 30, "dur": 5, "wf": "SHADE" }));
+    s.run(1000);
+    assert_eq!(s.levels, [40, 30]);
+    assert!(s.state()["overrides"]["A"].is_null());
+    s.ui("bump", json!({ "ch": "A", "delta": -5 }));
+    assert_eq!(s.levels[0], 35);
+    assert_eq!(s.state()["channels"]["A"]["base"], 35);
+}
+
+#[test]
+fn pressing_a_hold_cancels_a_running_override() {
+    let mut s = holding_rig();
+    s.ui("override", json!({ "ch": "AB", "delta": 30, "dur": 20, "wf": "SHADE", "every": 40 }));
+    press_hold(&mut s, "backoff");
+    assert!(s.state()["overrides"]["A"].is_null());
+    s.run(45_000);
+    assert_eq!(s.levels, [0, 0], "and it does not come back");
+}
+
+#[test]
+fn a_box_turned_up_during_a_hold_is_brought_back_and_turned_down_stays_down() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "cooldown");
+    s.run(2000);
+    s.levels[0] = 70;
+    s.patch_levels();
+    s.run(2000);
+    assert_eq!(s.levels[0], 40);
+    assert_eq!(s.state()["channels"]["A"]["base"], 40);
+    s.levels[0] = 25;
+    s.patch_levels();
+    s.run(2000);
+    assert_eq!(s.levels[0], 25);
+    assert_eq!(s.state()["channels"]["A"]["base"], 25);
+}
+
+#[test]
+fn a_hold_counts_on_while_the_playlist_is_paused() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    s.ui("pause", json!({}));
+    s.run(61_000);
+    assert_eq!(hold_of(&s, "A")["phase"], "ramp");
+    s.run(30_000);
+    assert!(hold_of(&s, "A").is_null());
+    assert_eq!(s.levels, [40, 30], "a paused channel is at base");
+}
+
+#[test]
+fn a_hold_needs_a_box_and_a_backoff_outlasts_losing_it() {
+    let mut s = Sim::new();
+    press_hold(&mut s, "backoff");
+    assert!(hold_of(&s, "A").is_null());
+
+    let mut s = holding_rig();
+    press_hold(&mut s, "backoff");
+    s.run(5000);
+    s.event(json!({ "t": "ev", "ev": "slots.patch", "slots": [{ "slotId": SLOT, "slotState": { "hasDevice": false } }] }));
+    s.run(5000);
+    s.levels = [50, 50]; // it comes back at some level of its own
+    let dev = s.device();
+    s.event(json!({ "t": "ev", "ev": "devices.snapshot", "devices": [dev] }));
+    s.run(2000);
+    assert_eq!(s.levels, [0, 0], "still off when the box returns");
+    s.run(50_000);
+    assert!(hold_of(&s, "A").is_null());
+    assert_eq!(s.levels, [50, 50]);
+}
+
+#[test]
+fn hold_settings_are_saved_in_config_and_with_a_session() {
+    let mut s = holding_rig();
+    let st = s.state()["holdSettings"].clone();
+    assert_eq!(st, json!({ "dir": "below", "amount": 20, "dur": 60, "cool": 90 }), "the defaults");
+    s.ui("setHolds", json!({ "dir": "above", "amount": 10, "dur": 45, "cool": 120 }));
+    s.ui("saveSession", json!({ "name": "Evening" }));
+    assert_eq!(s.dir.load_config().holds, HoldSettings { dir: Side::Above, amount: 10, dur: 45, cool: 120 });
+    assert_eq!(s.state()["session"]["dirty"], false);
+    s.ui("setHolds", json!({ "amount": 500, "dur": 0, "cool": 100 }));
+    assert_eq!(s.state()["holdSettings"], json!({ "dir": "above", "amount": 50, "dur": 1, "cool": 90 }), "held to their ranges");
+    assert_eq!(s.state()["session"]["dirty"], true);
+    s.ui("loadSession", json!({ "name": "Evening" }));
+    assert_eq!(s.state()["holdSettings"], json!({ "dir": "above", "amount": 10, "dur": 45, "cool": 120 }));
+    assert_eq!(s.state()["session"]["dirty"], false);
+}
+
+#[test]
+fn the_tick_carries_the_holds_while_nothing_else_is_happening() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "backoff");
+    s.ui("stopAll", json!({}));
+    s.run(3000);
+    let tick = s.e.tick_json();
+    assert_eq!(tick["holds"]["A"]["kind"], "backoff");
+    assert!((3.0..3.5).contains(&tick["holds"]["A"]["elapsed"].as_f64().unwrap()));
+    assert!(s.e.busy());
+    s.run(58_000);
+    assert!(!s.e.busy());
+}
+
+#[test]
+fn the_server_says_how_long_a_hold_has_left_and_what_comes_next() {
+    let told = |s: &Sim| {
+        let h = hold_of(s, "A");
+        (h["left"].as_f64().unwrap(), h["then"].as_str().unwrap().to_string())
+    };
+    let mut s = holding_rig(); // 1 s into a 200 s item
+    press_hold(&mut s, "backoff");
+    s.run(4000);
+    assert_eq!(told(&s), (56.0, "base".into()));
+    assert_eq!(hold_of(&s, "A")["endIn"].as_f64(), Some(6.0));
+
+    let mut s = holding_rig();
+    s.run(194_000); // 5 s of the item left: the ten second minimum decides
+    press_hold(&mut s, "backoff");
+    assert_eq!(told(&s), (10.0, "next".into()));
+    s.run(7000);
+    assert_eq!(told(&s), (3.0, "next".into()));
+
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    assert_eq!(told(&s), (60.0, "climb".into()));
+    assert_eq!(hold_of(&s, "A")["to"], 90);
+    s.run(70_000);
+    assert_eq!(told(&s), (20.0, "level".into()));
+
+    let mut s = holding_rig();
+    s.run(149_000); // 50 s of the item left, less than a cooldown
+    press_hold(&mut s, "cooldown");
+    assert_eq!(told(&s), (50.0, "next".into()));
+    // paused, the item is going nowhere, so only the cooldown's own time counts
+    s.ui("pause", json!({}));
+    assert_eq!(told(&s), (90.0, "climb".into()));
+}
+
+#[test]
+fn defer_never_raises_a_channel_that_is_below_base() {
+    for (level, found, held) in [(-25, 15, 0), (-5, 35, 15), (-130, 0, 0)] {
+        let mut s = Sim::new();
+        s.attach(40, 30);
+        s.add("A", "TIDE", 300, level);
+        s.ui("play", json!({}));
+        s.run(1000);
+        assert_eq!(s.levels[0], found);
+        press_hold(&mut s, "defer");
+        assert_eq!(s.levels[0], held, "item at {level}");
+    }
+}
+
+#[test]
+fn pressing_defer_again_starts_its_time_again_without_stepping_further() {
+    for (dir, held) in [("below", 70), ("above", 110)] {
+        let mut s = holding_rig();
+        s.ui("setHolds", json!({ "dir": dir }));
+        for _ in 0..4 {
+            press_hold(&mut s, "defer");
+            s.run(20_000);
+            assert_eq!(s.levels[0], held, "{dir}");
+        }
+        assert_eq!(s.state()["channels"]["A"]["deferTo"], held, "{dir}: what the page is told another press would do");
+    }
+}
+
+#[test]
+fn a_defer_pressed_on_the_way_back_offsets_from_where_the_channel_is_but_no_higher_than_before() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    s.run(60_000 + 15_000);
+    let now = s.levels[0];
+    assert!(now.abs_diff(80) <= 1, "{now}");
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels[0], now - 20);
+
+    // above: coming back down, another press goes no higher than the first did
+    let mut s = holding_rig();
+    s.ui("setHolds", json!({ "dir": "above" }));
+    press_hold(&mut s, "defer");
+    s.run(60_000 + 10_000);
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels[0], 110);
+}
+
+#[test]
+fn lowering_the_base_during_a_defer_brings_it_down_too() {
+    let mut s = holding_rig();
+    press_hold(&mut s, "defer");
+    s.ui("bump", json!({ "ch": "A", "delta": -5 }));
+    assert_eq!(s.levels[0], 65);
+    s.run(2000);
+    s.levels[0] = 55; // and turned down on the box
+    s.patch_levels();
+    s.run(2000);
+    assert_eq!(s.levels[0], 55);
+    assert_eq!(s.state()["channels"]["A"]["base"], 25);
+}
+
+#[test]
+fn defer_offsets_from_the_level_the_box_is_really_at() {
+    let mut s = Sim::new();
+    s.soft = [60, 200]; // the box holds A down
+    s.attach(40, 30);
+    s.add("A", "TIDE", 300, 50);
+    s.ui("play", json!({}));
+    s.run(5000);
+    assert_eq!(s.levels[0], 60);
+    press_hold(&mut s, "defer");
+    assert_eq!(s.levels[0], 40);
+
+    // what a running override adds does not count: it is cancelled by the press
+    let mut s = holding_rig();
+    s.ui("override", json!({ "ch": "A", "delta": 30, "dur": 20, "wf": "SHADE" }));
+    press_hold(&mut s, "defer");
+    s.run(2000);
+    assert_eq!(s.levels[0], 70);
+}

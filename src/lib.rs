@@ -6,6 +6,7 @@ pub mod buttons;
 pub mod config;
 pub mod controller;
 pub mod engine;
+pub mod hold;
 pub mod logging;
 pub mod model;
 pub mod net;

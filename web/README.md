@@ -17,6 +17,7 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
 | `index.html` | Page markup and the inline SVG icon sprite |
 | `css/app.css` | Tokens (light and dark), layout, components. Sits on top of Bootstrap. |
 | `js/app.js` | UI. Renders from a state object and sends commands. Knows nothing about the transport. |
+| `js/holds.js` | Backoff, Defer and Cooldown: the panel under Session, the pinned "End early" bar, and what the page shows of a held channel |
 | `js/backend-ws.js` | The real backend: a WebSocket to the server at `/ui/ws`, with reconnecting and an offline banner |
 | `js/pawprint.js` | The Pawprint chip, rail card and sheet (pairing and live readings). Appears only when the server sends a `pawprints` message |
 | `js/pawprint-rules.js` | The rules list and editor, the Safety tab, the on/off switch, the rules panel under Override, and the draggable limit lines |
@@ -30,7 +31,7 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
 
 `app.js` expects `window.Backend` with the calls below. Both `backend-ws.js` and `mock-backend.js` provide them. `send` returns `false` when there is no connection, so the page can say a command was not sent.
 
-- `subscribe(fn)`: `fn` gets `{t:'state', state}` on any change and `{t:'tick', clockRate, session, playlists:{A, B}, overrides:{A, B}}` as the clocks move.
+- `subscribe(fn)`: `fn` gets `{t:'state', state}` on any change and `{t:'tick', clockRate, session, playlists:{A, B}, overrides:{A, B}, holds:{A, B}}` as the clocks move.
 - **Clock values must be current.** Every message, `state` as well as `tick`, carries the clocks (`pos`, `elapsed`, `nextIn`) as of the moment it is sent, not as of the last tick. The page extrapolates from the moment it *receives* a message, so a stale value makes the scope jump (the mock did this until a `state` message sent between ticks carried clocks up to 250 ms old).
 - `send(cmd, arg)`: commands
   - Per channel (`ch` is `'A'`, `'B'`, or omitted/`'AB'` for both): `play`, `pause`, `halt`, `next`, `prev`, `mode {mode: 'once' | 'loop' | 'shuffle'}`, `add {wf, dur, level}`, `clear`, `cancelOverride`.
@@ -41,14 +42,16 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
   - `override {ch, delta, dur, wf, every, times}`: `delta` is the signed amount added to (+) or removed from (-) the channel's level for `dur` seconds. `every` and `times` are `0` for a one-off; `times: 0` with `every > 0` repeats until cancelled.
   - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200) and `setPrefs {theme?, libDur?, ovForm?}`.
   - `stopAll`: stops the session and playback, cancels overrides and sets both base levels to 0.
+  - `holdPress {kind: 'backoff' | 'defer' | 'cooldown', box?}` (both channels; `box: 'all'` for every box), `holdEnd {}` (ends early whatever can be ended, on every box) and `setHolds {dir?: 'below' | 'above', amount?, dur?, cool?}`.
 
 State, in short:
 
-- `channels.A/.B`: `{base, level, target}`. `base` is what the person set, `level` what the box reports, `target` what the controller is steering toward (base plus the playing item's level, plus or minus an override's change).
+- `channels.A/.B`: `{base, level, target, hold, atBase, deferTo}`. `deferTo` is where a Defer pressed now would put the channel. `hold` is `null` or `{kind, phase: 'hold' | 'ramp', elapsed, left, endIn, then, canEnd, output, from, to, free}`. The server does all the timing and the page only shows it: `left` is the seconds left of this step, `then` what follows (`base`, `climb`, `level`, or `next` / `finished` when the item ends first), `endIn` the seconds until a Backoff can be ended early, `output` the level it asks for now, `from` and `to` the two ends of the climb, and `free` a Backoff that a Stop has been through, and `atBase` means the item playing stays at base after a Backoff. `base` is what the person set, `level` what the box reports, `target` what the controller is steering toward (base plus the playing item's level, plus or minus an override's change).
 - `playlists.A/.B`: `{items, mode, status, index, cursor, order, nextOrder, pos, name, dirty, held}`. Items are `{id, wf, dur, level}`; the list they are in decides the channel, and `level` is relative to the channel's base. `order` is the play order for the current pass (item indexes) and `nextOrder` the next pass; `cursor` is the position in `order`. `name` is the saved playlist it came from, `dirty` means edited since, `held` means an override is running on that channel.
 - `session`: `{name, dirty, length, status: 'stopped' | 'running' | 'paused' | 'finished', elapsed}`.
 - `overrides.A/.B`: `null` or `{wf, delta, dur, every, times, runIndex, phase: 'active' | 'waiting', elapsed, nextIn}`.
 - `limits`: `{ceiling, hardware}`. `ceiling` is the max intensity (default 200, edited in Settings); `hardware` is the box's highest, 200.
+- `holdSettings`: `{dir, amount, dur, cool}`, saved in `config.json` and with a saved session.
 - `prefs`: `{theme: 'system' | 'light' | 'dark', libDur, ovForm}`, saved in `config.json` so they follow you across devices.
 - `config`: `{dir, library: {playlists, sessions, overrides}}`, where each library entry is `{name, slug}`. This mirrors the index `config.json` keeps of the saved files, and Settings lists it.
 - `saved`: `{playlists: [{name, mode, items:[{wf, dur, level}]}], sessions: [{name, length, A:{mode, items}, B:{mode, items}}], overrides: [{name, ch, delta, dur, wf, every, times}]}`. The mock keeps it in `localStorage`; the server will keep it as one JSON file per item in `~/.config/dg-lab-websocket/playlists/`, `sessions/` and `overrides/` (see `docs/RESEARCH.md`, section 6.10).

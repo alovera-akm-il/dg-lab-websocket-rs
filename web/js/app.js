@@ -152,7 +152,7 @@
   function anyPlaying() { return CHS.some(function (ch) { return pl(ch).status === 'playing'; }); }
   function anyOverride() { return CHS.some(function (ch) { return !!state.overrides[ch]; }); }
   function sessionRunning() { return state.session.status === 'running'; }
-  function busy() { return anyPlaying() || anyOverride() || sessionRunning(); }
+  function busy() { return anyPlaying() || anyOverride() || sessionRunning() || Holds.any(); }
   function nextIndex(ch) {
     var p = pl(ch);
     if (p.cursor + 1 < p.order.length) return p.order[p.cursor + 1];
@@ -373,6 +373,7 @@
     });
     $('#btnPlay,#btnHalt').prop('disabled', !anyReady || allEmpty);
     $('#btnOvSend').prop('disabled', ovf.box === 'all' ? !anyReady : notReady);
+    Holds.lock(ovf.ch === 'AB' ? CHS : [ovf.ch], ovf.box === 'all');
   }
 
   function renderPairing() {
@@ -422,6 +423,7 @@
       var $c = $('.chan[data-ch="' + ch + '"]'), $r = $c.find('input.level'), cap = '';
       if (o && o.phase === 'active') cap = 'Override ' + fmtDelta(o.delta) + ', output now ' + c.level;
       else if (p.status === 'playing' && !p.held && it) cap = 'Output now ' + c.level + (it.level ? ', ' + fmtLevel(it.level) + ' from base' : '');
+      cap = Holds.label(viewBox(), ch) || cap;
       $c.find('[data-level]').text(c.base);
       $c.find('[data-set]').text(cap);
       renderCircuit($c, c.circuit, state.link === 'ready');
@@ -470,6 +472,7 @@
         if (o && o.phase === 'active') cap = 'Override ' + fmtDelta(o.delta) + ', output now ' + c.level;
         else if (p.status === 'playing' && !p.held && it) cap = 'Output now ' + c.level + (it.level ? ', ' + fmtLevel(it.level) + ' from base' : '');
         $l.toggleClass('is-down', !b.connected).toggleClass('is-overridden', !!o);
+        cap = Holds.label(b, ch) || cap;
         $l.find('[data-level]').text(c.base);
         $l.find('[data-set]').text(cap);
         renderCircuit($l, c.circuit, b.connected);
@@ -498,6 +501,7 @@
         else if (o && o.phase === 'active') t = 'override ' + fmtDelta(o.delta);
         else if (wf && p.status !== 'stopped') t = wf.name + (p.status === 'paused' ? ' (paused)' : '');
         else t = p.items.length ? 'stopped' : 'nothing queued';
+        if (b.connected && Holds.heldBy(b, ch)) t += ' (' + Holds.heldBy(b, ch) + ')';
         return ch + ': ' + esc(t);
       });
       return '<button type="button" class="other-row" data-view="' + esc(b.key) + '" title="Show ' + esc(b.name) + '"><b>' + esc(b.name) + '</b><span class="fine">' + bits.join(' &middot; ') + '</span></button>';
@@ -829,11 +833,11 @@
       time = fmt(v.elapsed) + ' of ' + fmt(v.o.dur);
       pct = 100 * v.elapsed / v.o.dur;
     } else if (!it) {
-      status = 'Empty'; title = 'Nothing queued'; meta = 'Add a waveform to channel ' + ch + '.'; time = '0:00';
+      status = Holds.label(viewBox(), ch) || 'Empty'; title = 'Nothing queued'; meta = 'Add a waveform to channel ' + ch + '.'; time = '0:00';
       if (v) meta += ' Override in ' + fmt(v.nextIn) + '.';
     } else {
       var pos = currentPos(ch), ni = nextIndex(ch);
-      status = p.status === 'playing' ? 'Playing at ' + effLevel(ch, it) : p.status === 'paused' ? 'Paused' : 'Stopped';
+      status = Holds.label(viewBox(), ch) || (p.status === 'playing' ? 'Playing at ' + effLevel(ch, it) : p.status === 'paused' ? 'Paused' : 'Stopped');
       title = wf.name;
       meta = 'Item ' + (p.cursor + 1) + ' of ' + p.items.length + (p.mode === 'shuffle' ? ', shuffled' : '') + '. ' +
         (ni === null ? 'Last item.' : ni === p.index ? 'Repeats this item.' : 'Next: ' + wfById[p.items[ni].wf].name + '.');
@@ -856,6 +860,7 @@
     paintBoxes();
     paintOvActive();
     paintSession();
+    Holds.paint();
   }
 
   // ---------- scope ----------
@@ -933,7 +938,7 @@
     var loc = locate(ch, o - held, pos);
     if (!loc) return { v: 0, key: null };
     var it = pl(ch).items[loc.i];
-    return { v: Wave.at(wfById[it.wf], loc.t) * ampScale(effLevel(ch, it)), key: 'pl' + loc.i, label: wfById[it.wf].name, ov: false };
+    return { v: Wave.at(wfById[it.wf], loc.t) * ampScale(Holds.at(ch, o, effLevel(ch, it))), key: 'pl' + loc.i, label: wfById[it.wf].name, ov: false };
   }
 
   function requestDraw() {
@@ -1103,9 +1108,14 @@
     $('#sessLen').on('click', 'button', function () { send('sessionLength', { length: stepSess(state.session.length, +$(this).data('dir')) }); });
 
     // base level
+    /** A held channel's slider goes down but not up. */
+    var keepDown = function ($r, box, ch) {
+      if (box && Holds.heldBy(box, ch) && +$r.val() > box.channels[ch].base) $r.val(box.channels[ch].base);
+    };
     var lastSent = 0;
     $('#output .level').on('input', function () {
       var $r = $(this), ch = $r.closest('.chan').data('ch');
+      keepDown($r, viewBox(), ch);
       setFill($r);
       var now = Date.now();
       if (now - lastSent > 120) { lastSent = now; send('intensity', { ch: ch, target: +$r.val() }); }
@@ -1124,7 +1134,9 @@
     });
     var lastBoxSent = 0;
     $('#boxes').on('input', '.level', function () {
-      var $r = $(this), $l = $r.closest('.lane'), v = +$r.val();
+      var $r = $(this), $l = $r.closest('.lane');
+      keepDown($r, boxByKey($l.data('box')), $l.data('ch'));
+      var v = +$r.val();
       setFill($r);
       $l.find('[data-level]').text(v);
       var now = Date.now();
@@ -1149,7 +1161,7 @@
     });
 
     // override form
-    $('#ovSeg').on('click', 'button', function () { ovf.ch = $(this).data('ch'); ovChanged(); });
+    $('#ovSeg').on('click', 'button', function () { ovf.ch = $(this).data('ch'); ovChanged(); syncControls(); });
     $('#ovStrength').on('input', function () { ovf.delta = +this.value; ovChanged(); });
     $('#override').on('click', '[data-ovbump]', function () { ovf.delta = clamp(ovf.delta + (+$(this).data('ovbump')), -ceiling(), ceiling()); ovChanged(); });
     $('#ovDur').on('click', 'button', function () { ovf.dur = stepDur(ovf.dur, +$(this).data('dir')); ovChanged(); });
@@ -1333,6 +1345,7 @@
             var t = tb.playlists[ch], p = b.playlists[ch];
             p.index = t.index; p.cursor = t.cursor; p.order = t.order; p.nextOrder = t.nextOrder; p.pos = t.pos; p.status = t.status;
             b.overrides[ch] = tb.overrides[ch];
+            if (tb.holds) b.channels[ch].hold = Holds.stamp(tb.holds[ch]);
             if (b.key === viewKey) { anchor[ch] = { pos: t.pos, at: now }; anchor.ov[ch] = now; }
           });
         });
@@ -1342,6 +1355,7 @@
           p.index = t.index; p.cursor = t.cursor; p.order = t.order; p.nextOrder = t.nextOrder; p.pos = t.pos; p.status = t.status;
           anchor[ch] = { pos: t.pos, at: now };
           state.overrides[ch] = msg.overrides[ch]; anchor.ov[ch] = now;
+          if (msg.holds) state.channels[ch].hold = Holds.stamp(msg.holds[ch]);
         });
       }
       state.session.status = msg.session.status; state.session.elapsed = msg.session.elapsed;
@@ -1353,6 +1367,7 @@
     if (msg.t !== 'state') return;       // other parts of the page (the Pawprints) have messages of their own
     state = msg.state;
     adopt(state);
+    state.boxes.forEach(function (b) { CHS.forEach(function (ch) { Holds.stamp(b.channels[ch].hold); }); });
     renderState(now);
   }
 
@@ -1412,6 +1427,10 @@
       $('#ovWave').html(WF.map(function (w) { return '<option value="' + w.id + '">' + esc(w.name + (w.id === 'SHADE' ? ' (steady)' : '')) + '</option>'; }).join(''));
       if (!wfById[ovf.wf]) ovf.wf = 'SHADE';
       renderLibrary(); renderLibFoot(); bind();
+      Holds.init({
+        state: function () { return state; }, send: send, rate: function () { return anchor.rate; }, viewed: viewBox,
+        pos: currentPos
+      });
       Backend.subscribe(onMessage);
       setInterval(function () { if (state && busy()) updateProgress(); }, 200);
     }).fail(function () {

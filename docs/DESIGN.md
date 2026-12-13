@@ -21,6 +21,7 @@ A personal tool, used at home on the local Wi-Fi, to drive a DG-LAB Coyote 3.0 t
 - **Session**: both playlists run together for a length (or until stopped). Start, pause, resume, stop. The clock pauses only when an override holds a channel and nothing else is playing.
 - **Override**: temporarily add to or remove from a channel's level (+ or -) for a time, optionally repeating. The playlist is held and resumes where it left off.
 - **Max intensity**: default 200, editable in Settings, saved in `config.json`.
+- **Holds** (Backoff, Defer, Cooldown): each replaces a channel's output for a while and leaves the base level and playlist as they are, so there is something to go back to. They outrank each other in that order, last until their time or the channel's item ends, and are described in `src/hold.rs`.
 
 ## Rules that must hold
 
@@ -29,7 +30,8 @@ A personal tool, used at home on the local Wi-Fi, to drive a DG-LAB Coyote 3.0 t
 - **Replacing unsaved work asks first.** Loading over a playlist or session that is unsaved or edited shows a confirm dialog.
 - **Stop is always visible** (header, red, `Esc`). It stops the session and playback, cancels overrides and sets both base levels to 0.
 - **Presets load into the form and never fire.** An override only runs when "Send override" is pressed.
-- **Levels jump** at item boundaries. No ramping.
+- **Levels jump** at item boundaries. The one ramp is the 30 s climb back after a Defer or Cooldown, and an item boundary cuts it short with a jump.
+- **Nothing raises a held channel.** Lowering is always allowed. Stop ends every hold except a Backoff, which keeps counting.
 - **The server clamps everything** to 0 and the max intensity. The browser is never trusted.
 - **Delete takes two presses**; saving over an existing name says "Replace".
 - Space starts or pauses the session. Neither key does anything while a dialog or menu is open.

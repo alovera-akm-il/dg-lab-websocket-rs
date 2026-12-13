@@ -546,6 +546,62 @@ input.level.signed::-moz-range-progress { background: transparent; }
 @media (max-width: 991.98px) { .offline { top: 60px; } }
 
 /* ---------- toast + preview bar ---------- */
+/* ---------- Backoff, Defer and Cooldown ---------- */
+.holds [hidden] { display: none !important; }
+.hold-body { padding: 14px 24px 16px; }
+.hold-acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.act { font: inherit; color: var(--ink); background: var(--surface); border: 2px solid var(--line-strong); border-radius: 16px; width: 100%; min-height: 68px; cursor: pointer; }
+.act strong { font-size: 21px; font-weight: 660; font-stretch: 88%; }
+.act:hover:not(:disabled) { border-color: var(--ink); background: var(--sunk); }
+.act:disabled { opacity: 0.4; cursor: default; }
+.act[data-on="true"] { border-color: var(--caution); background: color-mix(in srgb, var(--caution) 14%, var(--surface)); }
+.chip { display: block; width: fit-content; margin: 6px auto 0; font-size: 12.5px; font-weight: 650; padding: 2px 10px; border-radius: 99px; border: 1.5px solid var(--line-strong); }
+.chip[data-side="above"] { border-color: var(--caution); background: color-mix(in srgb, var(--caution) 16%, transparent); }
+.tipw { position: relative; display: block; }
+.tip { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(250px, 70vw); padding: 8px 11px; border-radius: 9px; background: var(--ink); color: var(--paper); font-size: 13px; line-height: 1.4; text-align: center; pointer-events: none; visibility: hidden; z-index: 10; }
+.tipw:first-child .tip { left: 0; transform: none; }
+.tipw:last-child .tip { left: auto; right: 0; transform: none; }
+.tipw:has(:focus-visible) .tip { visibility: visible; }
+@media (hover: hover) { .tipw:hover .tip { visibility: visible; } }
+#holdHelp, #holdHelpText { display: none; }
+#holdHelpText { margin: 0; }
+#holdHelpText dt { font-size: 13px; font-weight: 650; margin-top: 8px; }
+#holdHelpText dd { font-size: 13px; color: var(--ink-2); margin: 0; }
+@media (hover: none), (max-width: 600px) { #holdHelp { display: inline-flex; margin-top: 10px; } #holdHelpText:not([hidden]) { display: block; } }
+.hold-set { border-top: 1px solid var(--line); padding-top: 14px; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); }
+.hold-set .seg button { white-space: nowrap; }
+.hold-foot { padding: 4px 24px 20px; }
+@media (max-width: 991.98px) { #holds { order: 1; } }
+@media (max-width: 767.98px) {
+  .hold-body { padding: 12px 18px 14px; }
+  .hold-set { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .hold-foot { padding: 4px 18px 18px; }
+  .act strong { font-size: 18px; }
+}
+/* the bar that holds "End early", pinned to the bottom of the screen */
+.hold-dock { position: fixed; left: 12px; right: 12px; bottom: 12px; max-width: 900px; max-height: 60vh; margin: 0 auto; z-index: 1025; display: flex; align-items: center; gap: 14px; padding: 12px; background: var(--surface); border: 3px solid var(--caution); border-radius: var(--r-panel); box-shadow: 0 14px 36px -10px rgba(0,0,0,.55); }
+body:has(#mockbar) .hold-dock { bottom: 62px; }
+.hold-dock[hidden], .hold-dock [hidden] { display: none !important; }
+.hold-rows { flex: 1; min-width: 0; max-height: calc(60vh - 30px); overflow-y: auto; display: grid; gap: 8px; }
+.hold-row { display: flex; align-items: center; gap: 12px; }
+.hold-left { font-size: 30px; line-height: 1.2; min-width: 2.4em; }
+.hold-text { font-weight: 560; min-width: 0; line-height: 1.35; }
+.hold-end { font: inherit; font-size: 21px; font-weight: 700; min-height: 68px; min-width: 240px; padding: 0 22px; border: 0; border-radius: 14px; background: var(--caution); color: #fff; cursor: pointer; }
+:root[data-bs-theme="dark"] .hold-end { color: #201001; }
+.hold-end:hover:not(:disabled) { filter: brightness(1.08); }
+.hold-end:disabled { background: var(--sunk); color: var(--ink-2); border: 2px dashed var(--caution); cursor: default; }
+/* room under the page for the bar (the page itself sets its own bottom padding to 0, hence the !important) */
+body.holding { padding-bottom: 250px !important; }
+body.holding .toast-zone { bottom: 220px; }
+@media (max-width: 600px) {
+  .hold-dock { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; }
+  .hold-rows { max-height: 30vh; }
+  .hold-left { font-size: 24px; }
+  .hold-text { font-size: 13px; }
+  .hold-end { min-width: 0; min-height: 56px; }
+  body.holding { padding-bottom: 320px !important; }
+}
+
 .toast-zone { position: fixed; left: 0; right: 0; bottom: 78px; display: flex; justify-content: center; pointer-events: none; z-index: 1090; }
 .toast { --bs-toast-bg: var(--ink); --bs-toast-color: var(--paper); --bs-toast-border-radius: 12px; --bs-toast-font-size: 14px; pointer-events: auto; font-family: var(--font); box-shadow: 0 10px 30px -10px rgba(0,0,0,.5); }
 .toast-body { padding: 11px 18px; font-weight: 520; }

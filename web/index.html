@@ -241,6 +241,29 @@
       </div>
     </section>
 
+    <section class="panel holds" id="holds" aria-labelledby="holdsTitle">
+      <div class="ov-head"><div>
+        <h2 id="holdsTitle">Backoff, Defer and Cooldown</h2>
+        <p class="fine">Ease off without touching the playlist. Item timers and the session clock keep running, and each channel is released when its item ends.<span id="holdEvery" hidden> They act on every box.</span></p>
+      </div></div>
+      <div class="hold-body">
+        <div class="hold-acts">
+          <span class="tipw"><button type="button" class="act" data-hold="backoff" aria-describedby="tip-backoff" disabled><strong>Backoff</strong></button><span class="tip" role="tooltip" id="tip-backoff"></span></span>
+          <span class="tipw"><button type="button" class="act" data-hold="defer" aria-describedby="tip-defer" disabled><strong>Defer</strong></button><span class="tip" role="tooltip" id="tip-defer"></span><span class="chip" id="holdSide">20 below current</span></span>
+          <span class="tipw"><button type="button" class="act" data-hold="cooldown" aria-describedby="tip-cooldown" disabled><strong>Cooldown</strong></button><span class="tip" role="tooltip" id="tip-cooldown"></span></span>
+        </div>
+        <button type="button" class="btn btn-quiet btn-sm" id="holdHelp" aria-expanded="false">What do these do?</button>
+        <dl id="holdHelpText" hidden></dl>
+      </div>
+      <div class="ov-grid hold-set">
+        <div class="ov-field"><span class="ov-label" id="hsDirL">Defer from current level</span><div class="seg" id="hsDir" role="group" aria-labelledby="hsDirL"><button type="button" data-v="below">Below</button><button type="button" data-v="above">Above</button></div></div>
+        <div class="ov-field"><span class="ov-label" id="hsAmtL">By</span><div class="dur" id="hsAmt" role="group" aria-labelledby="hsAmtL"><button type="button" data-dir="-1" aria-label="Less">&minus;</button><span>20</span><button type="button" data-dir="1" aria-label="More">+</button></div></div>
+        <div class="ov-field"><span class="ov-label" id="hsDurL">Defer lasts</span><div class="dur" id="hsDur" role="group" aria-labelledby="hsDurL"><button type="button" data-dir="-1" aria-label="Shorter">&minus;</button><span>1:00</span><button type="button" data-dir="1" aria-label="Longer">+</button></div></div>
+        <div class="ov-field"><span class="ov-label" id="hsCoolL">Cooldown lasts</span><div class="seg" id="hsCool" role="group" aria-labelledby="hsCoolL"><button type="button" data-v="90">90 s</button><button type="button" data-v="120">120 s</button><button type="button" data-v="180">180 s</button></div></div>
+      </div>
+      <p class="fine hold-foot" id="holdSummary"></p>
+    </section>
+
     <section class="panel override" id="override" aria-labelledby="ovTitle">
       <div class="ov-head">
         <div>
@@ -475,6 +498,12 @@
   </div>
 </div>
 
+<!-- Pinned above everything while a button holds a channel, so that ending it early is never far away. -->
+<div class="hold-dock" id="holdStatus" hidden>
+  <div class="hold-rows" id="holdRows" role="status"></div>
+  <button type="button" class="hold-end" id="holdEnd">End early</button>
+</div>
+
 <div class="toast-zone" aria-live="polite" aria-atomic="true">
   <div class="toast align-items-center border-0" id="toast" role="status" data-bs-delay="2600">
     <div class="d-flex"><div class="toast-body" id="toastBody"></div></div>
@@ -512,6 +541,7 @@
     document.write('<script src="' + file + '"><\/script>');
   })();
 </script>
+<script src="js/holds.js"></script>
 <script src="js/app.js"></script>
 <script>
   (function () {

@@ -23,6 +23,8 @@
   var STORE_KEY = 'coyote-mock-saved-v3';
   var CONFIG_KEY = 'coyote-mock-config-v1';
   var HARDWARE_MAX = 200;                    // the Coyote 3.0's highest channel intensity
+  // Backoff, Defer and Cooldown, as in src/hold.rs: seconds, and which button outranks which
+  var BACKOFF = 60, MIN_OFF = 10, RAMP = 30, RANK = { defer: 1, cooldown: 2, backoff: 3 }, NAME = { backoff: 'Backoff', defer: 'Defer', cooldown: 'Cooldown' };
   var subs = [];
   var lastTick = performance.now();
   var seq = 0;
@@ -67,16 +69,17 @@
     var d = {
       maxIntensity: HARDWARE_MAX,
       buttons: [null, null, null, null, null, null, null, null, null, null],
+      holds: { dir: 'below', amount: 20, dur: 60, cool: 90 },
       prefs: { theme: 'system', libDur: 30, ovForm: { ch: 'AB', delta: 15, dur: 5, wf: 'SHADE', repeat: false, every: 30, times: 0 } }
     };
     try {
       var c = JSON.parse(localStorage.getItem(CONFIG_KEY));
-      if (c) { d.maxIntensity = clamp(Math.round(c.maxIntensity) || HARDWARE_MAX, 1, HARDWARE_MAX); Object.assign(d.prefs, c.prefs || {}); if (Array.isArray(c.buttons) && c.buttons.length === 10) d.buttons = c.buttons; }
+      if (c) { d.maxIntensity = clamp(Math.round(c.maxIntensity) || HARDWARE_MAX, 1, HARDWARE_MAX); Object.assign(d.prefs, c.prefs || {}); Object.assign(d.holds, c.holds || {}); if (Array.isArray(c.buttons) && c.buttons.length === 10) d.buttons = c.buttons; }
     } catch (e) {}
     return d;
   }
   function persistConfig() {
-    try { localStorage.setItem(CONFIG_KEY, JSON.stringify({ maxIntensity: state.limits.ceiling, prefs: state.prefs, buttons: state.buttons })); } catch (e) {}
+    try { localStorage.setItem(CONFIG_KEY, JSON.stringify({ maxIntensity: state.limits.ceiling, prefs: state.prefs, buttons: state.buttons, holds: state.holdSettings })); } catch (e) {}
   }
   /** What config.json keeps for easy loading: each saved item's name and the slug its file is named after. */
   function slugify(name) { return String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'untitled'; }
@@ -95,7 +98,7 @@
   }
 
   function newPlaylist(mode, status, cursorIdx, pos, items) {
-    var p = { name: null, dirty: false, held: false, done: false, mode: mode, status: status, index: 0, cursor: 0, pos: pos, order: [], nextOrder: [], items: items };
+    var p = { turn: 0, name: null, dirty: false, held: false, done: false, mode: mode, status: status, index: 0, cursor: 0, pos: pos, order: [], nextOrder: [], items: items };
     rebuild(p, items[cursorIdx] && items[cursorIdx].id);
     return p;
   }
@@ -119,8 +122,10 @@
     device: { name: 'Coyote 3.0', slotId: 'slot-0', battery: new URLSearchParams(location.search).get('battery') === '0' ? null : 82 },
     limits: { ceiling: config.maxIntensity, hardware: HARDWARE_MAX },   // ceiling is saved in config.json and editable in the UI
     prefs: config.prefs,
+    holdSettings: config.holds,
+    notice: null,
     // base: what the person set. level: what the box reports. target: what the controller is steering the box toward.
-    channels: { A: { base: 18, level: 18, target: 18, circuit: 2, limit: previewLimit('A') }, B: { base: 12, level: 12, target: 12, circuit: 2, limit: previewLimit('B') } },
+    channels: { A: { base: 18, level: 18, target: 18, hold: null, atBase: false, turnSeen: 0, circuit: 2, limit: previewLimit('A') }, B: { base: 12, level: 12, target: 12, hold: null, atBase: false, turnSeen: 0, circuit: 2, limit: previewLimit('B') } },
     saved: loadSaved(),
     session: {
       name: null,                  // saved session this was loaded from or saved as
@@ -143,6 +148,7 @@
     CHS.forEach(function (ch) {
       var l = s.channels[ch].limit;
       s.channels[ch].cap = l && l.cap != null ? Math.min(l.cap, s.limits.ceiling) : s.limits.ceiling;
+      s.channels[ch].deferTo = deferFrom(ch, deferReference(ch));
     });
     s.config = { dir: '~/.config/dg-lab-websocket', library: libraryIndex() };
     return s;
@@ -150,13 +156,14 @@
   function emit(msg) { subs.forEach(function (fn) { fn(msg); }); }
   function emitState() { emit({ t: 'state', state: snapshot() }); }
   function emitTick() {
-    var playlists = {}, overrides = {};
+    var playlists = {}, overrides = {}, holds = {};
     CHS.forEach(function (ch) {
       var p = state.playlists[ch];
       playlists[ch] = { index: p.index, cursor: p.cursor, order: p.order, nextOrder: p.nextOrder, pos: p.pos, status: p.status };
       overrides[ch] = state.overrides[ch] ? JSON.parse(JSON.stringify(state.overrides[ch])) : null;
+      holds[ch] = state.channels[ch].hold ? JSON.parse(JSON.stringify(state.channels[ch].hold)) : null;
     });
-    emit({ t: 'tick', clockRate: state.clockRate, session: { status: state.session.status, elapsed: state.session.elapsed }, playlists: playlists, overrides: overrides });
+    emit({ t: 'tick', clockRate: state.clockRate, session: { status: state.session.status, elapsed: state.session.elapsed }, playlists: playlists, overrides: overrides, holds: holds });
   }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function indexOfId(p, id) { return p.items.findIndex(function (it) { return it.id === id; }); }
@@ -193,18 +200,22 @@
     p.index = p.order[p.cursor];
   }
   function setCursor(p, c) { p.cursor = c; p.index = p.order[c]; p.pos = 0; }
+  /** The item in progress, if there is one, is over: which is what releases a hold. */
+  function endItem(p) { if (p.status !== 'stopped') p.turn++; }
   /** Moves to the next item; false when a "once" playlist has played everything. */
   function advance(p) {
-    if (p.cursor + 1 < p.order.length) { setCursor(p, p.cursor + 1); return true; }
+    if (p.cursor + 1 < p.order.length) { setCursor(p, p.cursor + 1); endItem(p); return true; }
     if (p.mode === 'once') return false;
     p.order = p.nextOrder.length ? p.nextOrder : cycleOrder(p, -1);
     p.nextOrder = cycleOrder(p, p.order[p.order.length - 1]);
     setCursor(p, 0);
+    endItem(p);
     return true;
   }
   /** Back to the start, stopped. A shuffled playlist starts from a fresh random order. */
   function restart(p) {
     var n = p.items.length;
+    endItem(p);
     p.status = 'stopped'; p.pos = 0; p.done = false;
     if (!n) { p.order = []; p.nextOrder = []; p.cursor = 0; p.index = 0; return; }
     p.order = p.mode === 'shuffle' ? shuffled(identity(n)) : identity(n);
@@ -213,12 +224,112 @@
   }
 
   // ---------- levels ----------
-  /** What the channel would output with no override: the base, plus the playing item's level. */
-  function plainTarget(ch) {
+  /** The base plus the playing item's level (just the base while the item is kept there after a Backoff). */
+  function itemTarget(ch) {
     var c = state.channels[ch], p = state.playlists[ch], it = p.items[p.index];
     // A held playlist keeps its item, so an override adds to or removes from the level it was at.
-    if ((p.status === 'playing' || p.held) && it) return clamp(c.base + it.level, 0, state.limits.ceiling);
+    if ((p.status === 'playing' || p.held) && it && !c.atBase) return clamp(c.base + it.level, 0, state.limits.ceiling);
     return c.base;
+  }
+  /** The level a button keeps a channel at, before it starts to climb back. */
+  function heldLevel(ch, h) {
+    var c = state.channels[ch], s = state.holdSettings;
+    if (h.kind === 'backoff') return 0;
+    if (h.kind === 'defer') return deferFrom(ch, reference(h, c.base));
+    return clamp(Math.min(h.level, c.base), 0, state.limits.ceiling);
+  }
+  /** The level a Defer offsets from, less whatever the base has been lowered by since it was pressed. */
+  function reference(h, base) { return Math.max(0, h.level - Math.max(0, h.base - base)); }
+  /** Where a Defer that offsets from `from` puts a channel. */
+  function deferFrom(ch, from) {
+    var c = state.channels[ch], s = state.holdSettings, v = from + (s.dir === 'above' ? s.amount : -s.amount);
+    if (state.playlists[ch].status === 'paused') v = Math.min(v, c.base);
+    return clamp(v, 0, state.limits.ceiling);
+  }
+  /** The level the channel is actually at, leaving out anything an override is adding. */
+  function levelNow(ch) { return Math.min(plainTarget(ch), state.channels[ch].level); }
+  /** What a Defer pressed now would offset from: pressing again does not step further. */
+  function deferReference(ch) {
+    var c = state.channels[ch], h = c.hold;
+    if (h && h.kind === 'defer') return h.phase === 'ramp' ? Math.min(levelNow(ch), reference(h, c.base)) : reference(h, c.base);
+    return levelNow(ch);
+  }
+  /** An S curve over 30 s. */
+  function climb(from, to, t) {
+    var f = function (z) { return 1 / (1 + Math.exp(-z)); };
+    var x = clamp(t / RAMP, 0, 1);
+    return Math.round(from + (to - from) * (f(10 * (x - 0.5)) - f(-5)) / (f(5) - f(-5)));
+  }
+  /** What the channel would output with no override: the item's level, or what a button makes of it. */
+  function plainTarget(ch) {
+    var h = state.channels[ch].hold;
+    if (!h) return itemTarget(ch);
+    return h.phase === 'ramp' ? climb(h.from, itemTarget(ch), h.elapsed) : heldLevel(ch, h);
+  }
+  /** Brings what the page is told about a hold up to date: as the server does, the time left is worked out here. */
+  function describe(ch) {
+    var h = state.channels[ch].hold, p = state.playlists[ch], it = p.items[p.index];
+    if (!h) return;
+    var another = p.mode !== 'once' || p.cursor + 1 < p.order.length, afterItem = another ? 'next' : 'finished';
+    var toEnd = p.status === 'playing' && !p.held && it ? it.dur - p.pos : Infinity;
+    var s = state.holdSettings, whole = (h.kind === 'backoff' ? BACKOFF : h.phase === 'ramp' ? RAMP : h.kind === 'defer' ? s.dur : s.cool) - h.elapsed;
+    h.endIn = h.kind === 'backoff' ? Math.max(0, MIN_OFF - h.elapsed) : 0;
+    if (h.kind !== 'backoff') { h.left = Math.min(whole, toEnd); h.then = toEnd < whole ? afterItem : h.phase === 'ramp' ? 'level' : 'climb'; }
+    else if (h.free) { h.left = whole; h.then = 'base'; }
+    else if (h.itemOver) { h.left = h.endIn; h.then = p.status === 'stopped' ? 'finished' : 'next'; }
+    else { h.left = Math.min(whole, Math.max(toEnd, h.endIn)); h.then = h.left < whole ? afterItem : 'base'; }
+    h.output = plainTarget(ch);
+    h.to = itemTarget(ch);
+    h.canEnd = h.kind === 'backoff' ? h.elapsed >= MIN_OFF : h.phase === 'hold';
+  }
+
+  // ---------- Backoff, Defer and Cooldown ----------
+  function release(ch, atBase) {
+    var c = state.channels[ch];
+    c.hold = null;
+    c.atBase = atBase && state.playlists[ch].status !== 'stopped';
+  }
+  function climbFrom(h, from) { h.phase = 'ramp'; h.from = from; h.elapsed = 0; }
+  /** Releases what an ended item releases and moves the holds on. True if anything changed step. */
+  function updateHolds(dt) {
+    var changed = false;
+    CHS.forEach(function (ch) {
+      var c = state.channels[ch], turn = state.playlists[ch].turn;
+      if (c.turnSeen !== turn) {
+        c.turnSeen = turn;
+        if (c.atBase) { c.atBase = false; changed = true; }
+        if (c.hold && !c.hold.free) {
+          if (c.hold.kind === 'backoff') c.hold.itemOver = true;
+          else { c.hold = null; changed = true; }
+        }
+      }
+      var h = c.hold;
+      if (!h) return;
+      h.elapsed += dt;
+      if (h.kind === 'backoff') {
+        if (h.itemOver && h.elapsed >= MIN_OFF) { release(ch, false); changed = true; }
+        else if (h.elapsed >= BACKOFF) { release(ch, !h.itemOver); changed = true; }
+      } else if (h.phase === 'ramp') {
+        if (h.elapsed >= RAMP) { release(ch, false); changed = true; }
+      } else if (h.elapsed >= (h.kind === 'defer' ? state.holdSettings.dur : state.holdSettings.cool)) {
+        climbFrom(h, heldLevel(ch, h)); changed = true;
+      }
+      describe(ch);
+    });
+    return changed;
+  }
+  /** Stop ends everything but a Backoff, which keeps counting with no item left to cut it short. */
+  function holdStop(ch) {
+    var c = state.channels[ch];
+    c.atBase = false;
+    if (c.hold && c.hold.kind === 'backoff') { c.hold.free = true; c.hold.itemOver = false; } else c.hold = null;
+  }
+  /** True, and the page is told, if a button forbids raising this channel. */
+  function refuseRaise(ch) {
+    var h = state.channels[ch].hold;
+    if (!h) return false;
+    state.notice = { seq: (state.notice ? state.notice.seq : 0) + 1, text: 'Channel ' + ch + ' is held by ' + NAME[h.kind] + ', so nothing can raise it yet.' };
+    return true;
   }
   /** What the box should be steering toward right now. */
   function effTarget(ch) {
@@ -244,7 +355,8 @@
     if (!se.name) { se.dirty = false; return; }
     var ss = findSaved('sessions', se.name);
     if (!ss) { se.name = null; se.dirty = false; return; }
-    se.dirty = ss.length !== se.length || CHS.some(function (ch) {
+    var held = ss.holds && Object.keys(ss.holds).some(function (k) { return ss.holds[k] !== state.holdSettings[k]; });
+    se.dirty = !!held || ss.length !== se.length || CHS.some(function (ch) {
       var p = state.playlists[ch];
       return ss[ch].mode !== p.mode || !sameItems(ss[ch].items, p.items);
     });
@@ -272,7 +384,7 @@
   function endSession() {
     state.session.status = 'finished';
     if (state.session.length) state.session.elapsed = Math.min(state.session.elapsed, state.session.length);
-    CHS.forEach(function (ch) { restart(state.playlists[ch]); cancelOverride(ch); });
+    CHS.forEach(function (ch) { holdStop(ch); restart(state.playlists[ch]); cancelOverride(ch); });
   }
 
   var commands = {
@@ -282,13 +394,14 @@
       eachTarget(a, function (p) { if (p.items.length) { if (p.status === 'stopped') p.done = false; p.status = 'playing'; } });
     },
     pause: function (a) { eachTarget(a, function (p) { if (p.status === 'playing') p.status = 'paused'; }); },
-    halt: function (a) { eachTarget(a, restart); },
+    halt: function (a) { eachTarget(a, function (p, ch) { holdStop(ch); restart(p); }); },
     next: function (a) {
       eachTarget(a, function (p) { if (p.items.length && !advance(p)) { restart(p); p.done = true; } });
     },
     prev: function (a) {
       eachTarget(a, function (p) {
         if (!p.items.length) return;
+        endItem(p);
         if (p.pos > 3 || p.cursor === 0) {
           if (p.pos <= 3 && p.cursor === 0 && p.mode === 'loop') { setCursor(p, p.order.length - 1); return; }
           p.pos = 0; return;
@@ -299,7 +412,7 @@
     jump: function (a) {
       var p = state.playlists[a.ch];
       if (state.link !== 'ready' || a.index < 0 || a.index >= p.items.length) return;
-      rebuild(p, p.items[a.index].id); p.pos = 0; p.status = 'playing'; p.done = false;
+      endItem(p); rebuild(p, p.items[a.index].id); p.pos = 0; p.status = 'playing'; p.done = false;
     },
     mode: function (a) {
       eachTarget(a, function (p) { p.mode = a.mode; rebuild(p, curId(p)); });
@@ -320,7 +433,7 @@
       var wasCurrent = i === p.index, keep = curId(p);
       p.items.splice(i, 1);
       if (!p.items.length) { restart(p); return; }
-      if (wasCurrent) { p.pos = 0; keep = p.items[Math.min(i, p.items.length - 1)].id; }
+      if (wasCurrent) { endItem(p); p.pos = 0; keep = p.items[Math.min(i, p.items.length - 1)].id; }
       rebuild(p, keep);
     },
     move: function (a) {
@@ -380,14 +493,14 @@
     },
     sessionStop: function () {
       state.session.status = 'stopped'; state.session.elapsed = 0;
-      CHS.forEach(function (ch) { restart(state.playlists[ch]); });
+      CHS.forEach(function (ch) { holdStop(ch); restart(state.playlists[ch]); });
     },
     saveSession: function (a) {
       var name = String(a.name || '').trim().slice(0, 40);
       if (!name || !CHS.some(function (ch) { return state.playlists[ch].items.length; })) return;
       // a session keeps each channel's base level too
       var snap = function (ch) { var p = snapPlaylist(state.playlists[ch]); p.base = state.channels[ch].base; return p; };
-      var entry = { name: name, length: state.session.length, A: snap('A'), B: snap('B') };
+      var entry = { name: name, length: state.session.length, A: snap('A'), B: snap('B'), holds: Object.assign({}, state.holdSettings) };
       var old = findSaved('sessions', name);
       if (old) state.saved.sessions[state.saved.sessions.indexOf(old)] = entry; else state.saved.sessions.push(entry);
       state.session.name = name;
@@ -401,6 +514,7 @@
         if (s[ch].base != null) state.channels[ch].base = Math.min(s[ch].base, state.channels[ch].cap);
       });
       state.session.length = s.length; state.session.name = s.name;
+      if (s.holds) { Object.assign(state.holdSettings, s.holds); persistConfig(); }
       state.session.status = 'stopped'; state.session.elapsed = 0;   // loading never starts output
     },
     deleteSaved: function (a) {
@@ -416,6 +530,7 @@
       var dur = clamp(Math.round(a.dur), 1, 600);
       var every = a.every > 0 ? Math.min(3600, Math.max(Math.round(a.every), dur + 1)) : 0;
       targets(a).forEach(function (ch) {
+        if (refuseRaise(ch)) return;
         if (state.overrides[ch]) cancelOverride(ch);
         state.overrides[ch] = {
           wf: a.wf, delta: clamp(Math.round(a.delta), -state.limits.ceiling, state.limits.ceiling), dur: dur,
@@ -441,10 +556,12 @@
     // ----- base level (what the person sets; item levels are relative to it) -----
     intensity: function (a) {
       if (state.link !== 'ready' || state.overrides[a.ch]) return;
+      if (a.target > state.channels[a.ch].base && refuseRaise(a.ch)) return;
       state.channels[a.ch].base = clamp(Math.round(a.target), 0, state.limits.ceiling);
     },
     bump: function (a) {
       if (state.link !== 'ready' || state.overrides[a.ch]) return;
+      if (a.delta > 0 && refuseRaise(a.ch)) return;
       var c = state.channels[a.ch];
       c.base = clamp(c.base + a.delta, 0, state.limits.ceiling);
     },
@@ -464,6 +581,37 @@
     },
     setPrefs: function (a) {
       Object.keys(a).forEach(function (k) { if (k in state.prefs) state.prefs[k] = a[k]; });
+      persistConfig();
+    },
+
+    // ----- Backoff, Defer and Cooldown -----
+    holdPress: function (a) {
+      if (state.link !== 'ready') return;
+      CHS.forEach(function (ch) {
+        var c = state.channels[ch];
+        if (c.hold && RANK[c.hold.kind] > RANK[a.kind]) return;
+        cancelOverride(ch);
+        var level = a.kind === 'defer' ? deferReference(ch) : levelNow(ch);
+        c.hold = { kind: a.kind, phase: 'hold', elapsed: 0, level: level, base: c.base, from: 0, free: false, itemOver: false };
+        c.atBase = false;
+        c.turnSeen = state.playlists[ch].turn;
+        describe(ch);
+      });
+    },
+    holdEnd: function () {
+      CHS.forEach(function (ch) {
+        var c = state.channels[ch], h = c.hold;
+        if (!h || !(h.kind === 'backoff' ? h.elapsed >= MIN_OFF : h.phase === 'hold')) return;
+        if (h.kind === 'backoff') release(ch, true);
+        else { climbFrom(h, heldLevel(ch, h)); describe(ch); }
+      });
+    },
+    setHolds: function (a) {
+      var s = state.holdSettings;
+      if (a.dir === 'below' || a.dir === 'above') s.dir = a.dir;
+      if (a.amount != null) s.amount = clamp(Math.round(a.amount), 0, 50);
+      if (a.dur != null) s.dur = clamp(Math.round(a.dur), 1, 120);
+      if (a.cool != null) s.cool = [90, 120, 180].indexOf(a.cool) >= 0 ? a.cool : 90;
       persistConfig();
     },
 
@@ -490,7 +638,8 @@
   };
 
   // Level changes jump: when the target changes (an item boundary, the base level, an override), the box goes straight
-  // there, as the real controller will by sending the whole difference as one AddIntensity. No ramp.
+  // there, as the real controller will by sending the whole difference as one AddIntensity. The one exception is the
+  // climb back after a Defer or Cooldown, which plainTarget() draws out over 30 s.
   setInterval(function () {
     var changed = false;
     CHS.forEach(function (ch) {
@@ -543,6 +692,9 @@
         p.pos = over;
       }
     });
+
+    if (updateHolds(dt)) advanced = busy = true;
+    if (CHS.some(function (ch) { return state.channels[ch].hold; })) busy = true;
 
     // The session clock pauses while an override holds a channel and no other playlist is playing, so it keeps running
     // as long as something is still advancing. (Waiting between the runs of a repeating override holds nothing.)
@@ -599,6 +751,8 @@
       text = 'Phone button ' + n + ': ' + a.do + (ok ? '' : ' (not done)');
     }
     state.phone.press = { seq: (state.phone.press ? state.phone.press.seq : 0) + 1, button: n, text: text, ok: ok };
+    updateHolds(0);
+    CHS.forEach(describe);
     refreshDirty();
     emitState();
   }
@@ -611,6 +765,8 @@
       if (!fn) { console.warn('mock backend: unknown command', cmd); return; }
       advanceClocks();
       fn(arg || {});
+      updateHolds(0);
+      CHS.forEach(describe);
       refreshDirty();
       emitState();
     }

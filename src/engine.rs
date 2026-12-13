@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 use crate::{
     buttons::ButtonAction,
     config::{Config, ConfigDir, OverrideMode, OvForm},
+    hold::{self, Hold, HoldKind, Side, Step},
     model::*,
     protocol,
     store::{Library, SavedBox, SavedChannel, SavedOverride, SavedPlaylist, SavedSession, Workspace, save_workspace},
@@ -125,6 +126,11 @@ enum Command {
     Intensity { ch: Ch, target: u32, #[serde(rename = "box")] bx: Option<String> },
     Bump { ch: Ch, delta: i32, #[serde(rename = "box")] bx: Option<String> },
     StopAll {},
+    /// Backoff, Defer or Cooldown, on both channels of a box ("all" for every box).
+    HoldPress { kind: HoldKind, #[serde(rename = "box")] bx: Option<String> },
+    /// Ends early whatever can be ended now, on every box.
+    HoldEnd {},
+    SetHolds { dir: Option<Side>, amount: Option<u32>, dur: Option<u32>, cool: Option<u32> },
     SetCeiling { value: u32 },
     /// Stops one box: its playlists and overrides, and its levels to 0. The others carry on.
     StopBox { #[serde(rename = "box")] bx: String },
@@ -167,6 +173,8 @@ struct Playlist {
     cursor: usize,
     /// Position within the current item.
     pos_ms: u64,
+    /// Goes up each time an item in progress ends, is skipped or starts over, which is what releases a hold.
+    turn: u64,
     name: Option<String>,
     dirty: bool,
     /// An override is running on this channel.
@@ -185,6 +193,7 @@ impl Playlist {
             passes: vec![Vec::new()],
             cursor: 0,
             pos_ms: 0,
+            turn: 0,
             name: None,
             dirty: false,
             held: false,
@@ -258,6 +267,7 @@ impl Playlist {
 
     /// Back to the start, stopped. A shuffled playlist starts from a fresh random order.
     fn restart(&mut self) {
+        self.end_item();
         self.status = PlStatus::Stopped;
         self.pos_ms = 0;
         let n = self.items.len();
@@ -272,11 +282,19 @@ impl Playlist {
         self.reset_send();
     }
 
+    /// The item in progress, if there is one, is over.
+    fn end_item(&mut self) {
+        if self.status != PlStatus::Stopped {
+            self.turn += 1;
+        }
+    }
+
     /// Moves to the next item. False when a "once" playlist has played everything.
     fn advance(&mut self) -> bool {
         self.pos_ms = 0;
         if self.cursor + 1 < self.passes[0].len() {
             self.cursor += 1;
+            self.end_item();
             return true;
         }
         if self.mode == Mode::Once {
@@ -287,6 +305,7 @@ impl Playlist {
         self.cursor = 0;
         self.send.pass = self.send.pass.saturating_sub(1);
         self.ensure_passes(1);
+        self.end_item();
         true
     }
 
@@ -402,6 +421,12 @@ struct Chan {
     inflight: Option<Instant>,
     /// The app has answered that step.
     answered: bool,
+    /// Backoff, Defer or Cooldown in effect.
+    hold: Option<Hold>,
+    /// A Backoff has run its time: the item that is playing stays at base until it ends.
+    at_base: bool,
+    /// The playlist's `turn` when the above was last brought up to date.
+    turn_seen: u64,
 }
 
 impl Chan {
@@ -771,14 +796,63 @@ impl Engine {
         v.clamp(0, self.cap(l) as i64) as u32
     }
 
-    /// What the channel outputs with no override: the base level plus the level of the item that is playing.
-    fn plain_target(&self, l: Lane) -> u32 {
+    /// The level of the item that is playing, relative to base. 0 when nothing is playing, and while the item is being
+    /// kept at base after a Backoff.
+    fn item_offset(&self, l: Lane) -> i64 {
         let p = &self.lists[l];
-        let off = match p.cur() {
-            Some(it) if p.status == PlStatus::Playing || p.held => it.level as i64,
+        match p.cur() {
+            Some(it) if !self.chans[l].at_base && (p.status == PlStatus::Playing || p.held) => it.level as i64,
             _ => 0,
-        };
-        self.clamp_level(l, self.chans[l].base as i64 + off)
+        }
+    }
+
+    /// The base level plus the level of the item that is playing.
+    fn item_target(&self, l: Lane) -> u32 {
+        self.clamp_level(l, self.chans[l].base as i64 + self.item_offset(l))
+    }
+
+    /// The level a hold keeps a channel at, before it starts to climb back.
+    fn held_level(&self, l: Lane, h: &Hold) -> u32 {
+        let base = self.chans[l].base;
+        match h.kind {
+            HoldKind::Backoff => 0,
+            HoldKind::Defer => self.defer_from(l, h.reference(base)),
+            HoldKind::Cooldown => h.level.min(base).min(self.cap(l)),
+        }
+    }
+
+    /// Where a Defer that offsets from `reference` puts a channel.
+    fn defer_from(&self, l: Lane, reference: u32) -> u32 {
+        let v = self.cfg.holds.defer_level(reference);
+        let v = if self.lists[l].status == PlStatus::Paused { v.min(self.chans[l].base) } else { v };
+        v.min(self.cap(l))
+    }
+
+    /// The level the channel is actually at, leaving out anything an override is adding: the lower of what it is being
+    /// steered to and what the box reports, so a box holding the level down counts as where it is.
+    fn level_now(&self, l: Lane) -> u32 {
+        let asked = self.plain_target(l);
+        self.chans[l].level.map_or(asked, |v| v.min(asked))
+    }
+
+    /// The level a Defer pressed now would offset from. Pressing it again while it holds starts its time again from the
+    /// same level, rather than stepping further each press; on the way back it can not start from higher than before.
+    fn defer_reference(&self, l: Lane) -> u32 {
+        let c = &self.chans[l];
+        match c.hold {
+            Some(h) if h.kind == HoldKind::Defer && !h.ramping => h.reference(c.base),
+            Some(h) if h.kind == HoldKind::Defer => self.level_now(l).min(h.reference(c.base)),
+            _ => self.level_now(l),
+        }
+    }
+
+    /// What the channel outputs with no override: the item's level, or what a hold makes of it.
+    fn plain_target(&self, l: Lane) -> u32 {
+        match &self.chans[l].hold {
+            Some(h) if h.ramping => hold::climb(h.from, self.item_target(l), h.elapsed_ms).min(self.cap(l)),
+            Some(h) => self.held_level(l, h),
+            None => self.item_target(l),
+        }
     }
 
     /// The level the controller steers the box toward. None while the app's own temporary change is in effect.
@@ -803,6 +877,7 @@ impl Engine {
     fn busy(&self) -> bool {
         self.lists.iter().any(|p| p.status == PlStatus::Playing)
             || self.ovs.iter().any(Option::is_some)
+            || self.lanes().into_iter().any(|l| self.chans[l].hold.is_some())
             || self.session.status == SessStatus::Running
     }
 
@@ -888,6 +963,8 @@ impl Engine {
             }
         }
 
+        self.update_holds(dt);
+
         if self.session.status == SessStatus::Running && !(self.any_held() && !self.any_advancing()) {
             self.session.elapsed_ms += dt;
             let len = self.session.length_s as u64 * 1000;
@@ -907,9 +984,117 @@ impl Engine {
         }
         for l in self.lanes() {
             self.cancel_override(l, false);
+            self.hold_stop(l);
             self.halt(l);
         }
         self.dirty = true;
+    }
+
+    // ---------- Backoff, Defer and Cooldown ----------
+
+    /// Releases what an ended item releases, and moves the holds on by `dt`.
+    fn update_holds(&mut self, dt: u64) {
+        for l in self.lanes() {
+            let turn = self.lists[l].turn;
+            let c = &mut self.chans[l];
+            if c.turn_seen != turn {
+                c.turn_seen = turn;
+                self.dirty |= std::mem::take(&mut c.at_base);
+                match &mut c.hold {
+                    Some(h) if h.free => {}
+                    Some(h) if h.kind == HoldKind::Backoff => h.item_over = true,
+                    Some(_) => {
+                        c.hold = None;
+                        self.dirty = true;
+                    }
+                    None => {}
+                }
+            }
+            let Some(mut h) = self.chans[l].hold else { continue };
+            match h.advance(dt, &self.cfg.holds) {
+                Step::Stay => self.chans[l].hold = Some(h),
+                Step::Climb => {
+                    h.climb_from(self.held_level(l, &h));
+                    self.chans[l].hold = Some(h);
+                    self.dirty = true;
+                }
+                Step::Release { at_base } => {
+                    self.release(l, at_base);
+                }
+            }
+        }
+    }
+
+    fn release(&mut self, l: Lane, at_base: bool) {
+        let playing = self.lists[l].status != PlStatus::Stopped;
+        let c = &mut self.chans[l];
+        c.hold = None;
+        c.at_base = at_base && playing;
+        self.dirty = true;
+    }
+
+    /// Both channels of the named boxes are held, except where a button of higher precedence is already in effect.
+    fn press_hold(&mut self, kind: HoldKind, bx: &Option<String>) {
+        for l in self.lanes_for(bx, None) {
+            if !self.ready(l.b) || self.chans[l].hold.is_some_and(|h| h.kind > kind) {
+                continue;
+            }
+            // an override would keep raising the channel
+            self.cancel_override(l, true);
+            let level = if kind == HoldKind::Defer { self.defer_reference(l) } else { self.level_now(l) };
+            let turn = self.lists[l].turn;
+            let c = &mut self.chans[l];
+            c.hold = Some(Hold::new(kind, level, c.base));
+            c.at_base = false;
+            c.turn_seen = turn;
+            info!("{}: {}", self.lane_name(l), kind.label());
+            // Backoff is off at once: 0 is the one level that can be set outright, whatever the box last reported
+            if kind == HoldKind::Backoff {
+                self.send_zero(l);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// A Defer or Cooldown starts its climb back. A Backoff goes straight to base, once it has been off long enough.
+    fn end_holds(&mut self) {
+        for l in self.lanes() {
+            let Some(mut h) = self.chans[l].hold else { continue };
+            if !h.can_end() {
+                continue;
+            }
+            info!("{}: {} ended early", self.lane_name(l), h.kind.label());
+            if h.kind == HoldKind::Backoff {
+                self.release(l, true);
+            } else {
+                h.climb_from(self.held_level(l, &h));
+                self.chans[l].hold = Some(h);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Stop ends everything but a Backoff, which keeps counting with no item left to cut it short.
+    fn hold_stop(&mut self, l: Lane) {
+        let c = &mut self.chans[l];
+        c.at_base = false;
+        match &mut c.hold {
+            Some(h) if h.kind == HoldKind::Backoff => {
+                h.free = true;
+                h.item_over = false;
+            }
+            _ => c.hold = None,
+        }
+        self.dirty = true;
+    }
+
+    /// True, and the page is told, if a hold forbids raising this channel.
+    fn refuse_raise(&mut self, l: Lane) -> bool {
+        let Some(h) = self.chans[l].hold else { return false };
+        let name = self.lane_name(l);
+        let name = name.strip_prefix("channel").map_or_else(|| name.clone(), |rest| format!("Channel{rest}"));
+        self.tell(format!("{name} is held by {}, so nothing can raise it yet.", h.kind.label()));
+        true
     }
 
     // ---------- playlists on the box ----------
@@ -1015,13 +1200,7 @@ impl Engine {
     fn on_level(&mut self, l: Lane, new: u32, _now: Instant) {
         let max = self.cap(l);
         let name = self.lane_name(l);
-        let plain_off = {
-            let p = &self.lists[l];
-            match p.cur() {
-                Some(it) if p.status == PlStatus::Playing || p.held => it.level as i64,
-                _ => 0,
-            }
-        };
+        let plain_off = self.item_offset(l);
         let overriding = self.ovs[l].as_ref().is_some_and(|o| o.phase == OvPhase::Active);
         let c = &mut self.chans[l];
         let old = c.level;
@@ -1042,9 +1221,30 @@ impl Engine {
         let was_inflight = c.inflight.take().is_some();
         if c.reached && !was_inflight && Some(new) != c.goal_sent && !overriding {
             // the wheel on the box, or the app, changed the level: adopt it so the page matches
-            c.base = (new as i64 - plain_off).clamp(0, max as i64) as u32;
-            c.goal_sent = Some(new);
-            info!("{name} changed on the box to {new}; base level is now {}", c.base);
+            let sent = c.goal_sent.unwrap_or(new);
+            match &mut c.hold {
+                Some(h) if new < sent => {
+                    // turned down while held: the base comes down with it, and what the hold works from, so it is not
+                    // raised back
+                    let by = sent - new;
+                    h.level = if h.kind == HoldKind::Defer { h.reference(c.base).saturating_sub(by) } else { h.level.min(new) };
+                    c.base = c.base.saturating_sub(by);
+                    h.base = c.base;
+                    h.from = h.from.min(new);
+                    c.goal_sent = Some(new);
+                    info!("{name} turned down on the box to {new}; base level is now {}", c.base);
+                }
+                Some(h) => {
+                    // nothing raises a held channel, so it is steered back
+                    info!("{name} turned up on the box to {new} while held by {}; bringing it back", h.kind.label());
+                    c.goal_sent = None;
+                }
+                None => {
+                    c.base = (new as i64 - plain_off).clamp(0, max as i64) as u32;
+                    c.goal_sent = Some(new);
+                    info!("{name} changed on the box to {new}; base level is now {}", c.base);
+                }
+            }
         }
     }
 
@@ -1241,6 +1441,7 @@ impl Engine {
             let l = Lane { b, ch };
             self.ovs[l] = None;
             self.lists[l].held = false;
+            self.hold_stop(l);
             self.lists[l].restart();
             self.chans[l].reset_link();
         }
@@ -1407,13 +1608,18 @@ impl Engine {
             ButtonAction::Next { ch } => vec![json!({ "cmd": "next", "arg": { "ch": sel(*ch) } })],
             ButtonAction::Prev { ch } => vec![json!({ "cmd": "prev", "arg": { "ch": sel(*ch) } })],
             ButtonAction::CancelOverride { ch } => vec![json!({ "cmd": "cancelOverride", "arg": { "ch": sel(*ch) } })],
-            // a channel held by an override keeps its level until the override ends, so it is left out
+            // a channel held by an override keeps its level until the override ends, so it is left out, as is one that
+            // Backoff, Defer or Cooldown holds when the button would raise it
             ButtonAction::Level { ch, delta } => ChSel::channels(Some(*ch))
                 .into_iter()
-                .filter(|c| self.ovs[Lane { b: 0, ch: *c }].is_none())
+                .filter(|c| self.ovs[Lane { b: 0, ch: *c }].is_none() && !(*delta > 0 && self.chans[Lane { b: 0, ch: *c }].hold.is_some()))
                 .map(|c| json!({ "cmd": "bump", "arg": { "ch": c.name(), "delta": delta } }))
                 .collect(),
-            ButtonAction::Override { preset } => match self.library.overrides.iter().find(|o| o.name.eq_ignore_ascii_case(preset)) {
+            ButtonAction::Override { preset } => match self.library.overrides.iter().find(|o| {
+                let held = |c| self.chans[Lane { b: 0, ch: c }].hold.is_some();
+                let all_held = if o.ch == "A" { held(Ch::A) } else if o.ch == "B" { held(Ch::B) } else { held(Ch::A) && held(Ch::B) };
+                o.name.eq_ignore_ascii_case(preset) && !all_held
+            }) {
                 Some(o) => vec![json!({ "cmd": "override", "arg": { "ch": o.ch, "delta": o.delta, "dur": o.dur, "wf": o.wf, "every": o.every, "times": o.times } })],
                 None => Vec::new(),
             },
@@ -1531,7 +1737,12 @@ impl Engine {
                 }
             }
             Command::Pause { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.pause(l)),
-            Command::Halt { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.halt(l)),
+            Command::Halt { ch, bx } => {
+                for l in self.lanes_for(&bx, ch) {
+                    self.hold_stop(l);
+                    self.halt(l);
+                }
+            }
             Command::Next { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.next(l)),
             Command::Prev { ch, bx } => self.lanes_for(&bx, ch).into_iter().for_each(|l| self.prev(l)),
             Command::Jump { ch, index, bx } => {
@@ -1540,6 +1751,7 @@ impl Engine {
                 let p = &mut self.lists[l];
                 if ready && index < p.items.len() {
                     let id = p.items[index].id.clone();
+                    p.end_item();
                     p.rebuild(Some(id));
                     p.pos_ms = 0;
                     p.status = PlStatus::Playing;
@@ -1583,6 +1795,7 @@ impl Engine {
                     return;
                 }
                 if was_current {
+                    p.end_item();
                     p.pos_ms = 0;
                     keep = Some(p.items[i.min(p.items.len() - 1)].id.clone());
                 }
@@ -1693,7 +1906,7 @@ impl Engine {
                 let dur_s = dur.clamp(1, MAX_OVERRIDE_SECS) as u64;
                 let every_s = every.filter(|&e| e > 0).map_or(0, |e| (e as u64).clamp(dur_s + 1, 3600));
                 for l in self.lanes_for(&bx, ch) {
-                    if !self.ready(l.b) {
+                    if !self.ready(l.b) || self.refuse_raise(l) {
                         continue;
                     }
                     self.cancel_override(l, false);
@@ -1719,6 +1932,7 @@ impl Engine {
                 if let Some(l) = self.lane_for(&bx, ch)
                     && self.ready(l.b)
                     && self.ovs[l].is_none()
+                    && !(target > self.chans[l].base && self.refuse_raise(l))
                 {
                     self.chans[l].base = target.min(self.cap(l));
                 }
@@ -1727,6 +1941,7 @@ impl Engine {
                 if let Some(l) = self.lane_for(&bx, ch)
                     && self.ready(l.b)
                     && self.ovs[l].is_none()
+                    && !(delta > 0 && self.refuse_raise(l))
                 {
                     let cap = self.cap(l);
                     let c = &mut self.chans[l];
@@ -1734,6 +1949,17 @@ impl Engine {
                 }
             }
             Command::StopAll {} => self.stop_all(),
+            Command::HoldPress { kind, bx } => self.press_hold(kind, &bx),
+            Command::HoldEnd {} => self.end_holds(),
+            Command::SetHolds { dir, amount, dur, cool } => {
+                let h = &mut self.cfg.holds;
+                h.dir = dir.unwrap_or(h.dir);
+                h.amount = amount.unwrap_or(h.amount);
+                h.dur = dur.unwrap_or(h.dur);
+                h.cool = cool.unwrap_or(h.cool);
+                h.sanitize();
+                self.persist_config();
+            }
             Command::StopBox { bx } => {
                 if let Some(i) = self.boxes.iter().position(|b| b.key == bx) {
                     self.stop_box(i);
@@ -1832,6 +2058,7 @@ impl Engine {
             p.cursor -= 1;
             p.pos_ms = 0;
         }
+        p.end_item();
         self.resync(l);
     }
 
@@ -1893,10 +2120,18 @@ impl Engine {
     fn stop_lane(&mut self, l: Lane) {
         self.ovs[l] = None;
         self.lists[l].held = false;
+        self.hold_stop(l);
         self.lists[l].restart();
         self.chans[l].base = 0;
-        if let Some(slot) = self.slot(l.b) {
+        if self.slot(l.b).is_some() {
             self.send_clear(l);
+            self.send_zero(l);
+        }
+    }
+
+    /// Sets a channel to 0 outright, without waiting for steps in flight.
+    fn send_zero(&mut self, l: Lane) {
+        if let Some(slot) = self.slot(l.b) {
             self.send_op(l.b, protocol::set_zero(&slot, l.ch), Some(Pending::Step(l)));
             // keep checking that the box really is at 0, but wait for its report before sending any step
             let (last, c) = (self.last, &mut self.chans[l]);
@@ -1982,6 +2217,7 @@ impl Engine {
         self.session.status = SessStatus::Stopped;
         self.session.elapsed_ms = 0;
         for l in self.lanes() {
+            self.hold_stop(l);
             self.halt(l);
         }
     }
@@ -2042,6 +2278,7 @@ impl Engine {
             a: ch(0, Ch::A),
             b: ch(0, Ch::B),
             boxes: (1..self.boxes.len()).map(|b| SavedBox { key: self.boxes[b].key.clone(), name: self.boxes[b].name.clone(), a: ch(b, Ch::A), b: ch(b, Ch::B) }).collect(),
+            holds: Some(self.cfg.holds),
         }
     }
 
@@ -2120,10 +2357,16 @@ impl Engine {
         }
         self.session.length_s = s.length.min(MAX_SESSION_SECS);
         self.session.name = Some(s.name);
+        if let Some(mut h) = s.holds {
+            h.sanitize();
+            self.cfg.holds = h;
+            self.persist_config();
+        }
     }
 
     fn persist_config(&mut self) {
         self.saved.prefs = self.cfg.prefs.clone();
+        self.saved.holds = self.cfg.holds;
         self.saved.buttons = self.cfg.buttons.clone();
         self.saved.library = self.library.index();
         if let Err(e) = self.dir.save_config(&self.saved) {
@@ -2193,6 +2436,7 @@ impl Engine {
             now.mode != s.mode || now.items != s.items || (s.base.is_some() && now.base.is_some() && now.base != s.base)
         };
         saved.length != self.session.length_s
+            || saved.holds.is_some_and(|h| h != self.cfg.holds)
             || self.session_entries(saved).iter().any(|(key, _, a, b)| self.boxes.iter().position(|x| x.key == *key).is_some_and(|bi| channel_differs(bi, Ch::A, a) || channel_differs(bi, Ch::B, b)))
     }
 
@@ -2200,6 +2444,7 @@ impl Engine {
 
     fn after(&mut self, now: Instant) {
         self.update_ping(now);
+        self.update_holds(0); // a command may have ended an item
         if self.dirty || self.ws_dirty {
             self.refresh_dirty();
         }
@@ -2280,6 +2525,7 @@ impl Engine {
                 "device": self.device_json(0),
                 "limits": { "ceiling": self.max(), "hardware": HARDWARE_MAX },
                 "prefs": self.cfg.prefs,
+                "holdSettings": self.cfg.holds,
                 "channels": self.both(0, |l| self.chan_json(l)),
                 "boxes": (0..self.boxes.len()).map(|b| self.box_json(b)).collect::<Vec<_>>(),
                 "devices": self.devices_json(),
@@ -2307,6 +2553,55 @@ impl Engine {
         })
     }
 
+    /// Time left of the item that is playing. None when nothing is moving it on.
+    fn item_left_ms(&self, l: Lane) -> Option<u64> {
+        let p = &self.lists[l];
+        if !self.ready(l.b) || p.status != PlStatus::Playing || p.held {
+            return None;
+        }
+        p.cur().map(|i| (i.dur as u64 * 1000).saturating_sub(p.pos_ms))
+    }
+
+    /// How long the step a hold is in has left, and what follows it: "base", "climb", "level" (the climb is over), or,
+    /// when the item ends first, "next" or "finished". Worked out here so that the page only has to show it.
+    fn hold_left(&self, l: Lane, h: &Hold) -> (u64, &'static str) {
+        let p = &self.lists[l];
+        let another = p.mode != Mode::Once || p.cursor + 1 < p.passes.first().map_or(0, Vec::len);
+        let after_item = if another { "next" } else { "finished" };
+        let item = self.item_left_ms(l).unwrap_or(u64::MAX);
+        let whole = h.step_ms(&self.cfg.holds).saturating_sub(h.elapsed_ms);
+        if h.kind != HoldKind::Backoff {
+            return if item < whole { (item, after_item) } else { (whole, if h.ramping { "level" } else { "climb" }) };
+        }
+        let floor = h.end_in_ms(); // an item ending does not cut it shorter than this
+        if h.free {
+            (whole, "base")
+        } else if h.item_over {
+            // the item has already ended, so what follows it is what is there now
+            (floor, if p.status == PlStatus::Stopped { "finished" } else { "next" })
+        } else {
+            let left = whole.min(item.max(floor));
+            (left, if left < whole { after_item } else { "base" })
+        }
+    }
+
+    fn hold_json(&self, l: Lane) -> Value {
+        match &self.chans[l].hold {
+            None => Value::Null,
+            Some(h) => {
+                let (left, then) = self.hold_left(l, h);
+                json!({
+                    "kind": h.kind, "phase": if h.ramping { "ramp" } else { "hold" }, "free": h.free,
+                    // seconds: in this step so far, left of it, and until "End early" can act on a Backoff
+                    "elapsed": h.elapsed_ms as f64 / 1000.0, "left": left as f64 / 1000.0, "endIn": h.end_in_ms() as f64 / 1000.0,
+                    "then": then, "canEnd": h.can_end(),
+                    // the level it asks for now, where its climb started, and the item's level it goes back to
+                    "output": self.plain_target(l), "from": h.from, "to": self.item_target(l),
+                })
+            }
+        }
+    }
+
     fn chan_json(&self, l: Lane) -> Value {
         let c = &self.chans[l];
         let dev = self.active_device(l.b);
@@ -2314,6 +2609,9 @@ impl Engine {
             "cap": self.cap(l),
             "limit": self.limit_json(l),
             "base": c.base, "level": c.level.unwrap_or(0), "target": self.goal(l).unwrap_or_else(|| c.level.unwrap_or(0)),
+            "hold": self.hold_json(l), "atBase": c.at_base,
+            // where a Defer pressed now would put the channel
+            "deferTo": self.defer_from(l, self.defer_reference(l)),
             "circuit": dev.and_then(|d| d.props.get(if l.ch == Ch::A { "channelAStatus" } else { "channelBStatus" })).and_then(Value::as_u64),
         })
     }
@@ -2393,13 +2691,19 @@ impl Engine {
             })
         };
         let boxes: Vec<Value> = (0..self.boxes.len())
-            .map(|b| json!({ "key": self.boxes[b].key, "playlists": self.both(b, pl), "overrides": self.both(b, |l| self.override_json(l)) }))
+            .map(|b| {
+                json!({
+                    "key": self.boxes[b].key, "playlists": self.both(b, pl), "overrides": self.both(b, |l| self.override_json(l)),
+                    "holds": self.both(b, |l| self.hold_json(l)),
+                })
+            })
             .collect();
         json!({
             "t": "tick", "clockRate": 1,
             "session": { "status": self.session.status.name(), "elapsed": self.session.elapsed_ms as f64 / 1000.0 },
             "playlists": self.both(0, pl),
             "overrides": self.both(0, |l| self.override_json(l)),
+            "holds": self.both(0, |l| self.hold_json(l)),
             "boxes": boxes,
         })
     }

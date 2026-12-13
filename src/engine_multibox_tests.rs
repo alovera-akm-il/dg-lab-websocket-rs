@@ -754,3 +754,17 @@ fn clearing_when_nothing_is_loaded_is_harmless() {
     assert_eq!(m.state()["boxes"].as_array().unwrap().len(), 2);
 }
 
+
+#[test]
+fn a_hold_reaches_every_box_it_is_sent_to_and_each_from_its_own_base() {
+    let mut m = Multi::pair(); // box 1 at 10, box 2 at 5
+    m.ui("setHolds", json!({ "dir": "above", "amount": 7 }));
+    m.ui("holdPress", json!({ "kind": "defer", "box": "all" }));
+    m.run(500);
+    assert_eq!((m.devs[0].levels, m.devs[1].levels), ([17, 17], [12, 12]));
+    m.ui("holdPress", json!({ "kind": "backoff", "box": "all" }));
+    m.run(500);
+    assert_eq!((m.devs[0].levels, m.devs[1].levels), ([0, 0], [0, 0]));
+    m.run(61_000);
+    assert_eq!((m.devs[0].levels, m.devs[1].levels), ([10, 10], [5, 5]));
+}
