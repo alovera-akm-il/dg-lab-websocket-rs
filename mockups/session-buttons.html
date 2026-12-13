@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Backoff, Defer, Cooldown mockup</title>
+  <script>
+    (function () {
+      var t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      try { var u = new URLSearchParams(location.search).get('theme'); if (u === 'light' || u === 'dark') t = u; } catch (e) {}
+      document.documentElement.setAttribute('data-bs-theme', t);
+    })();
+  </script>
+  <link rel="stylesheet" href="../web/vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="../web/css/app.css">
+  <style>
+    /* Design mockup only. It shares the console's tokens and buttons; nothing here is connected to anything. */
+    body { padding-bottom: 32px; }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 16px 16px 0; display: flex; flex-direction: column; gap: 14px; }
+    .tools { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+    .tag { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line-strong); color: var(--ink-2); white-space: nowrap; }
+    .sec { padding: 18px 22px; }
+    .sec + .sec { border-top: 1px solid var(--line); }
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    [hidden] { display: none !important; }
+
+    .seg2 { display: flex; flex-wrap: wrap; gap: 6px; }
+    .seg2 button { font: inherit; font-size: 13px; min-width: 56px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); }
+    .seg2 button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 600; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .tabs button { font-size: 15px; padding: 9px; }
+
+    fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+    fieldset:disabled { opacity: 0.55; }
+    .in { font: inherit; font-size: 14px; width: 76px; padding: 5px 8px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--sunk); color: var(--ink); }
+    table.pl { width: 100%; border-collapse: collapse; margin: 10px 0; }
+    table.pl th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--ink-2); padding: 0 8px 4px 0; }
+    table.pl td { padding: 5px 8px 5px 0; border-top: 1px solid var(--line); }
+    table.pl .in { width: 100%; max-width: 90px; }
+    .form { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px 14px; align-items: center; margin-top: 12px; }
+    .form .k { font-weight: 620; }
+    .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    .strip { display: flex; gap: 3px; margin-top: 12px; }
+    .strip div { position: relative; flex-basis: 0; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--ink-2); background: var(--sunk); border: 1px solid var(--line-strong); border-radius: 8px; padding: 4px 6px 7px; }
+    .strip .on { color: var(--ink); border-color: var(--ink); font-weight: 600; }
+    .strip i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--ink); }
+
+    .levels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .lv { min-width: 0; }
+    .lv-top { display: flex; align-items: center; gap: 10px; }
+    .lv-num { font-size: 72px; line-height: 1; color: var(--chan); margin-top: 6px; }
+
+    svg.chart { width: 100%; height: 150px; display: block; background: var(--scope-bg); border-radius: var(--r-inset); }
+
+    .hold { border: 2px solid var(--caution); border-radius: var(--r-inset); padding: 14px 16px; margin-bottom: 14px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
+    .hold .left { font-size: 52px; line-height: 1; grid-row: span 2; }
+    .hold h3 { font-size: 16px; font-weight: 650; margin: 0; grid-column: 2; }
+    .hold p { grid-column: 2; }
+    .hold .bar { grid-column: 1 / -1; height: 6px; border-radius: 99px; background: var(--sunk); overflow: hidden; margin-top: 8px; }
+    .hold .bar i { display: block; height: 100%; background: var(--caution); }
+    .hold .btn { grid-column: 3; grid-row: 1 / span 2; }
+
+    .acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+    .act { font: inherit; color: var(--ink); background: var(--surface); border: 2px solid var(--line-strong); border-radius: 16px; width: 100%; min-height: 68px; }
+    .act strong { font-size: 21px; font-weight: 660; font-stretch: 88%; }
+    .act:hover:not(:disabled) { border-color: var(--ink); background: var(--sunk); }
+    .act:disabled { opacity: 0.4; }
+    .act[data-on="true"] { border-color: var(--caution); background: color-mix(in srgb, var(--caution) 14%, var(--surface)); }
+    /* the indicator under Defer: which side of base it goes to */
+    .chip { display: block; width: fit-content; margin: 6px auto 0; font-size: 12.5px; font-weight: 650; padding: 2px 10px; border-radius: 99px; border: 1.5px solid var(--line-strong); }
+    .chip[data-side="above"] { border-color: var(--caution); background: color-mix(in srgb, var(--caution) 16%, transparent); }
+
+    /* tooltips: on hover where there is a mouse, and on keyboard focus */
+    .tipw { position: relative; display: block; }
+    .tip { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(240px, 70vw); padding: 8px 11px; border-radius: 9px; background: var(--ink); color: var(--paper); font-size: 13px; line-height: 1.4; text-align: center; pointer-events: none; visibility: hidden; z-index: 10; }
+    .tipw:first-child .tip { left: 0; transform: none; }
+    .tipw:last-child .tip { left: auto; right: 0; transform: none; }
+    .tipw:has(:focus-visible) .tip { visibility: visible; }
+    @media (hover: hover) { .tipw:hover .tip { visibility: visible; } }
+    /* touch screens have no hover, so the same words are one tap away */
+    #help, #helpText { display: none; }
+    #helpText dt { font-size: 13px; font-weight: 650; margin-top: 8px; }
+    #helpText dd { font-size: 13px; color: var(--ink-2); margin: 0; }
+    @media (hover: none), (max-width: 600px) { #help { display: inline-flex; margin-top: 10px; } #helpText:not([hidden]) { display: block; } }
+
+    .log { list-style: none; margin: 8px 0 0; padding: 0; max-height: 210px; overflow: auto; font-size: 13px; }
+    .log li { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+
+    @media (max-width: 600px) {
+      .tag { display: none; }
+      .form { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+      .lv-num { font-size: 56px; }
+      .hold { grid-template-columns: auto minmax(0, 1fr); }
+      .hold .btn { grid-column: 1 / -1; grid-row: auto; order: 1; margin-top: 8px; }
+      /* the three buttons stay under the thumb */
+      .acts-sec { position: sticky; bottom: 0; background: var(--surface); z-index: 5; }
+      .act strong { font-size: 18px; }
+    }
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <span class="brand">Coyote console</span>
+    <span class="tag">Mockup, not connected</span>
+    <div class="tools">
+      <div class="seg2" id="speed" role="group" aria-label="Mockup clock speed">
+        <button type="button" data-speed="1" aria-pressed="true">1×</button>
+        <button type="button" data-speed="10" aria-pressed="false">10×</button>
+        <button type="button" data-speed="60" aria-pressed="false">60×</button>
+      </div>
+      <button type="button" class="btn btn-stop" id="stop">Stop</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="seg2 tabs" role="group" aria-label="Who is looking">
+    <button type="button" data-view="setup" aria-pressed="true">Mara: set up</button>
+    <button type="button" data-view="play" aria-pressed="false">Toy: session</button>
+  </div>
+
+  <!-- ---------- person 1 ---------- -->
+  <section class="panel" id="setup">
+    <div class="sec head">
+      <div><h2>Session setup</h2><p class="fine" id="lockNote"></p></div>
+      <button type="button" class="btn btn-ink" id="start">Start session</button>
+    </div>
+    <fieldset id="fields">
+      <div class="sec">
+        <h2>Playlist</h2>
+        <p class="fine">Levels are what each channel outputs. The base level is what Backoff, Cooldown and Defer work from.</p>
+        <div class="line" style="margin-top: 12px">
+          <span data-ch="A" class="line"><span class="chan-badge">A</span> base <input class="in" id="baseA" type="number" min="0" max="200"></span>
+          <span data-ch="B" class="line"><span class="chan-badge">B</span> base <input class="in" id="baseB" type="number" min="0" max="200"></span>
+        </div>
+        <table class="pl">
+          <thead><tr><th>Item</th><th>A level</th><th>B level</th><th>Minutes</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <button type="button" class="btn btn-quiet btn-sm" id="addItem">Add item</button>
+      </div>
+      <div class="sec">
+        <h2>Buttons</h2>
+        <div class="form">
+          <span class="k">Backoff</span>
+          <p class="fine">Output 0 for 60 seconds, then straight to base. Ends sooner if the item ends. Fixed.</p>
+          <span class="k">Defer</span>
+          <div>
+            <div class="line">
+              <div class="seg2" role="group" aria-label="Defer goes">
+                <button type="button" data-dir="below" aria-pressed="true">Below base</button>
+                <button type="button" data-dir="above" aria-pressed="false">Above base</button>
+              </div>
+              <label class="line">by <input class="in" id="amount" type="number" min="0" max="50" placeholder="20"></label>
+              <label class="line">for <input class="in" id="dur" type="number" min="1" max="120" placeholder="60"> s</label>
+            </div>
+            <p class="fine" id="preview" style="margin-top: 6px"></p>
+          </div>
+          <span class="k">Cooldown</span>
+          <div>
+            <div class="seg2" role="group" aria-label="Cooldown time">
+              <button type="button" data-cool="90" aria-pressed="true">90 s</button>
+              <button type="button" data-cool="120" aria-pressed="false">120 s</button>
+              <button type="button" data-cool="180" aria-pressed="false">180 s</button>
+            </div>
+            <p class="fine" style="margin-top: 6px">At base level, then back up over 30 seconds.</p>
+          </div>
+        </div>
+      </div>
+    </fieldset>
+  </section>
+
+  <!-- ---------- person 2 ---------- -->
+  <section class="panel" id="play" hidden>
+    <div class="sec">
+      <div class="head">
+        <div><h2>Session</h2><p class="fine" id="clock"></p></div>
+        <button type="button" class="btn btn-quiet btn-sm" id="pause">Pause session</button>
+      </div>
+      <div class="strip" id="strip" aria-hidden="true"></div>
+    </div>
+
+    <div class="sec levels">
+      <div class="lv" data-ch="A"><div class="lv-top"><span class="chan-badge">A</span><span class="fine" id="doA"></span></div><div class="lv-num num" id="lvA">0</div></div>
+      <div class="lv" data-ch="B"><div class="lv-top"><span class="chan-badge">B</span><span class="fine" id="doB"></span></div><div class="lv-num num" id="lvB">0</div></div>
+    </div>
+
+    <div class="sec">
+      <svg class="chart" id="chart" viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="Level over time for channels A and B"></svg>
+      <p class="fine">Solid: the last minute. Dashed: the next three minutes, if nothing else is pressed.</p>
+    </div>
+
+    <div class="sec acts-sec">
+      <div class="hold" id="hold" role="status" hidden>
+        <span class="left num" id="left"></span>
+        <h3 id="holdName"></h3>
+        <button type="button" class="btn btn-quiet btn-sm" id="endEarly">End early</button>
+        <p class="fine" id="holdNext"></p>
+        <div class="bar"><i id="holdBar"></i></div>
+      </div>
+      <div class="acts">
+        <span class="tipw"><button type="button" class="act" data-act="backoff" aria-describedby="tip-backoff"><strong>Backoff</strong></button><span class="tip" role="tooltip" id="tip-backoff"></span></span>
+        <span class="tipw"><button type="button" class="act" data-act="defer" aria-describedby="tip-defer side"><strong>Defer</strong></button><span class="tip" role="tooltip" id="tip-defer"></span><span class="chip" id="side"></span></span>
+        <span class="tipw"><button type="button" class="act" data-act="cooldown" aria-describedby="tip-cooldown"><strong>Cooldown</strong></button><span class="tip" role="tooltip" id="tip-cooldown"></span></span>
+      </div>
+      <button type="button" class="btn btn-quiet btn-sm" id="help" aria-expanded="false">What do these do?</button>
+      <dl id="helpText" hidden></dl>
+    </div>
+
+    <div class="sec">
+      <div class="head"><h2>What happened</h2><div class="line"><span class="fine">Mockup only, jump to</span><div class="seg2" id="jumps"></div></div></div>
+      <ul class="log" id="log"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var CHS = ['A', 'B'], NAME = { backoff: 'Backoff', defer: 'Defer', cooldown: 'Cooldown' };
+  var RANK = { defer: 1, cooldown: 2, backoff: 3 };
+  var MAX = 200, RAMP = 30, BACKOFF = 60, DEF_AMOUNT = 20, DEF_DUR = 60;
+  // Mara's settings. An empty Defer amount or time means the default: 20 below base for 60 s.
+  var cfg = {
+    base: { A: 20, B: 15 },
+    items: [{ A: 20, B: 15, min: 30 }, { A: 75, B: 55, min: 15 }, { A: 90, B: 70, min: 5 }, { A: 20, B: 15, min: 10 }],
+    dir: 'below', amount: null, dur: null, cool: 90
+  };
+  var run, log = [], hist = [], speed = 1, view = 'setup';
+  var $ = function (id) { return document.getElementById(id); };
+  var all = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+  // all clocks count tenths of a second, so nothing drifts
+  function fresh() { return { status: 'idle', pos: 0, t: 0, hold: null, baseItem: null }; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function mmss(tenths) { var t = Math.ceil(tenths / 10); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }
+
+  // ---------- settings ----------
+  function amount() { return cfg.amount === null ? DEF_AMOUNT : cfg.amount; }
+  function deferDur() { return cfg.dur === null ? DEF_DUR : cfg.dur; }
+  /** Defer's level, from the base and never below 0. The box's own limit is the only cap above. */
+  function deferTarget(ch) { return clamp(cfg.base[ch] + (cfg.dir === 'above' ? amount() : -amount()), 0, MAX); }
+  function side() { return amount() + ' ' + cfg.dir + ' base'; }
+
+  // ---------- the session ----------
+  function length() { return cfg.items.reduce(function (a, it) { return a + it.min * 600; }, 0); }
+  function startOf(i) { return cfg.items.slice(0, i).reduce(function (a, it) { return a + it.min * 600; }, 0); }
+  /** The item at the current position, and how long it has left. */
+  function cur(st) {
+    var i = 0;
+    while (i < cfg.items.length - 1 && st.pos >= startOf(i + 1)) i++;
+    return { i: i, left: Math.max(0, startOf(i + 1) - st.pos), name: 'Item ' + (i + 1) };
+  }
+  function live(st) { return st.status === 'running' || st.status === 'paused'; }
+  /** What a channel outputs with no button in effect. After a Backoff the item then playing (`baseItem`) runs at base. */
+  function plan(st, ch) {
+    if (!live(st)) return 0;
+    var c = cur(st);
+    return st.status === 'paused' || st.baseItem === c.i ? cfg.base[ch] : cfg.items[c.i][ch];
+  }
+  /** An S-shaped change from 0 to 1: slow, then quick, then slow. Used going up and going down. */
+  function sigmoid(x) {
+    var f = function (z) { return 1 / (1 + Math.exp(-z)); };
+    return (f(10 * (x - 0.5)) - f(-5)) / (f(5) - f(-5));
+  }
+  function out(st, ch) {
+    if (!live(st)) return 0;
+    var v = plan(st, ch), h = st.hold;
+    if (!h) return v;
+    if (h.phase === 'ramp') return clamp(Math.round(h.from[ch] + (v - h.from[ch]) * sigmoid(1 - h.left / h.dur)), 0, MAX);
+    if (h.kind === 'backoff') return 0;
+    return st.status === 'paused' ? Math.min(h.level[ch], v) : h.level[ch];
+  }
+  function levels(st, f) { return 'A ' + f(st, 'A') + ', B ' + f(st, 'B'); }
+
+  function ramp(st) {
+    var from = { A: out(st, 'A'), B: out(st, 'B') };
+    st.hold = { kind: st.hold.kind, phase: 'ramp', left: RAMP * 10, dur: RAMP * 10, from: from };
+  }
+  /** A hold or a ramp has run out. */
+  function release(st, say) {
+    var h = st.hold;
+    if (h.kind === 'backoff' && live(st)) {
+      // no climb: the lockout ends straight at base, and the item then playing stays there
+      st.hold = null;
+      st.baseItem = cur(st).i;
+      say('Backoff lockout is over: ' + levels(st, out));
+      return;
+    }
+    if (h.phase === 'ramp' || !live(st)) {
+      st.hold = null;
+      say(NAME[h.kind] + ' is over' + (live(st) ? ': ' + levels(st, out) : ''));
+      return;
+    }
+    ramp(st);
+    say(NAME[h.kind] + ': from ' + levels(st, out) + ' to ' + levels(st, plan) + ' over ' + RAMP + ' s');
+  }
+  /** One tenth of a second. No button pauses a timer. A new item ends whatever button is running (a Backoff's lockout and any
+      climb back included), and the new item's level applies at once. */
+  function step(st, say) {
+    st.t++;
+    var before = cur(st).i;
+    if (st.status === 'running') {
+      st.pos++;
+      if (st.pos >= length()) {
+        st.status = 'done';
+        st.baseItem = null;
+        st.hold = null;
+        say('The playlist has finished: output 0');
+        return;
+      }
+    }
+    var c = cur(st), h = st.hold, changed = c.i !== before;
+    if (changed && st.baseItem !== c.i) st.baseItem = null;
+    if (h && changed) {
+      st.hold = null;
+      say(c.name + ' starts, so ' + NAME[h.kind] + ' ends: ' + levels(st, out));
+    } else {
+      if (changed) say(c.name + ' starts: ' + levels(st, out));
+      if (h && --h.left <= 0) release(st, say);
+    }
+  }
+
+  function say(text) { log.unshift([mmss(run.pos), text]); if (log.length > 80) log.pop(); }
+  function quiet() {}
+  function tick() {
+    step(run, say);
+    hist.push([run.t, out(run, 'A'), out(run, 'B')]);
+    if (hist.length > 600) hist.shift();
+  }
+
+  function press(kind) {
+    var h = run.hold;
+    if (h && RANK[h.kind] > RANK[kind]) return;
+    if (kind !== 'backoff' && !live(run)) return;
+    var dur = (kind === 'backoff' ? BACKOFF : kind === 'defer' ? deferDur() : cfg.cool) * 10;
+    var was = levels(run, out), level = {};
+    CHS.forEach(function (ch) {
+      // Cooldown never raises: a channel already below base stays where it is
+      level[ch] = kind === 'backoff' ? 0 : kind === 'defer' ? deferTarget(ch) : Math.min(out(run, ch), cfg.base[ch]);
+    });
+    run.hold = { kind: kind, phase: 'hold', left: dur, dur: dur, level: level };
+    say(NAME[kind] + (h && h.kind === kind ? ' again' : ' pressed') + ': from ' + was + ' to ' + levels(run, out) + ' for ' + dur / 10 + ' s');
+  }
+  function start() {
+    if (run.hold) return;
+    run = fresh(); run.status = 'running'; log = []; hist = [];
+    say('Session starts: ' + levels(run, out));
+    view = 'play';
+  }
+  function stop() {
+    var locked = run.hold && run.hold.kind === 'backoff' && run.hold.phase === 'hold';
+    run.status = 'idle'; run.pos = 0; run.baseItem = null;
+    if (!locked) run.hold = null;
+    say('Stop: output 0' + (locked ? '. The Backoff lockout keeps counting' : ''));
+  }
+  /** Mockup only: go straight to an item, one minute in (or half way, if it is shorter). */
+  function jump(i) {
+    if (!live(run)) start();
+    run.hold = null; run.baseItem = null; run.status = 'running';
+    run.pos = startOf(i) + Math.min(600, cfg.items[i].min * 300);
+    hist = [];
+    for (var k = 599; k >= 0; k--) hist.push([run.t - k, plan(run, 'A'), plan(run, 'B')]);
+    say('Mockup: jumped to item ' + (i + 1) + ': ' + levels(run, out));
+  }
+
+  // ---------- drawing ----------
+  function chart() {
+    var c = JSON.parse(JSON.stringify(run)), next = [];
+    for (var i = 0; i <= 180; i++) {
+      next.push([run.t + i * 10, out(c, 'A'), out(c, 'B')]);
+      for (var j = 0; j < 10; j++) step(c, quiet);
+    }
+    var top = 1.1 * Math.max.apply(null, [40, deferTarget('A'), deferTarget('B'), cfg.base.A, cfg.base.B].concat(cfg.items.map(function (it) { return Math.max(it.A, it.B); })));
+    var x = function (t) { return ((t - (run.t - 600)) / 2400 * 600).toFixed(1); };
+    var y = function (v) { return (142 - v / top * 134).toFixed(1); };
+    var path = function (rows, k) {
+      return rows.map(function (r, n) { return (n ? 'H' + x(r[0]) + 'V' : 'M' + x(r[0]) + ',') + y(r[k]); }).join('');
+    };
+    var html = '<line x1="150" y1="0" x2="150" y2="150" stroke="var(--scope-ink)" stroke-width="1" vector-effect="non-scaling-stroke"/>';
+    CHS.forEach(function (ch, n) {
+      var line = ' fill="none" stroke="var(--scope-' + ch + ')" stroke-width="2.5" vector-effect="non-scaling-stroke"';
+      if (hist.length) html += '<path d="' + path(hist, n + 1) + '"' + line + '/>';
+      html += '<path d="' + path(next, n + 1) + '"' + line + ' stroke-dasharray="5 4"/>';
+    });
+    $('chart').innerHTML = html;
+  }
+
+  /** The setup table. Rebuilt only when the number of items changes, so typing is never interrupted. */
+  function buildSetup() {
+    $('baseA').value = cfg.base.A; $('baseB').value = cfg.base.B;
+    $('rows').innerHTML = cfg.items.map(function (it, i) {
+      var f = function (key, max, min) { return '<td><input class="in" type="number" min="' + min + '" max="' + max + '" data-item="' + i + '" data-key="' + key + '" value="' + it[key] + '" aria-label="Item ' + (i + 1) + ' ' + (key === 'min' ? 'minutes' : key + ' level') + '"></td>'; };
+      return '<tr><td>' + (i + 1) + '</td>' + f('A', 200, 0) + f('B', 200, 0) + f('min', 120, 1) +
+        '<td><button type="button" class="btn btn-quiet btn-sm" data-remove="' + i + '"' + (cfg.items.length < 2 ? ' disabled' : '') + '>Remove</button></td></tr>';
+    }).join('');
+    $('jumps').innerHTML = cfg.items.map(function (it, i) { return '<button type="button" data-jump="' + i + '">Item ' + (i + 1) + '</button>'; }).join('');
+  }
+
+  var drawnLog = '';
+  function draw() {
+    var on = live(run), h = run.hold, c = cur(run);
+    $('setup').hidden = view !== 'setup';
+    $('play').hidden = view !== 'play';
+    all('[data-view]').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.view === view); });
+    all('[data-speed]').forEach(function (b) { b.setAttribute('aria-pressed', +b.dataset.speed === speed); });
+    all('[data-dir]').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.dir === cfg.dir); });
+    all('[data-cool]').forEach(function (b) { b.setAttribute('aria-pressed', +b.dataset.cool === cfg.cool); });
+    $('fields').disabled = on;
+    $('start').disabled = on || !!h;
+    $('lockNote').textContent = on ? 'Locked while the session runs. Stop to change anything.' : h ? 'A Backoff lockout is still counting.' : 'Mara sets this before the session starts.';
+    $('preview').textContent = 'Defer will set A to ' + deferTarget('A') + ' and B to ' + deferTarget('B') + ' (' + side() + ') for ' + deferDur() + ' s.' +
+      (cfg.amount === null && cfg.dur === null && cfg.dir === 'below' ? ' This is the default.' : '');
+
+    $('clock').textContent = !on ? (run.status === 'done' ? 'Finished' : 'Not started. Mara starts it from the setup screen.')
+      : mmss(run.pos) + ' of ' + mmss(length()) + (run.status === 'paused' ? ', paused' : '') + ', ' + c.name.toLowerCase() + ' has ' + mmss(c.left) + ' left';
+    $('pause').disabled = !on;
+    $('pause').textContent = run.status === 'paused' ? 'Resume session' : 'Pause session';
+    $('strip').innerHTML = cfg.items.map(function (it, i) {
+      var here = on && i === c.i;
+      return '<div class="' + (here ? 'on' : '') + '" style="flex-grow:' + Math.max(it.min, 6) + '">' + (i + 1) + ': A ' + it.A +
+        (here ? '<i style="width:' + (100 - c.left / (it.min * 6)) + '%"></i>' : '') + '</div>';
+    }).join('');
+
+    CHS.forEach(function (ch) {
+      $('lv' + ch).textContent = out(run, ch);
+      $('do' + ch).textContent = !on ? 'no output'
+        : h ? (h.phase === 'ramp' ? (plan(run, ch) >= h.from[ch] ? 'rising to ' : 'falling to ') + plan(run, ch) : 'held by ' + NAME[h.kind])
+        : run.status === 'paused' ? 'paused at base'
+        : run.baseItem === c.i ? c.name + ', at base until it ends' : c.name + ', base ' + cfg.base[ch];
+    });
+
+    var chipSide = side();
+    $('side').textContent = chipSide;
+    $('side').dataset.side = cfg.dir;
+    var tips = {
+      backoff: 'Output 0 for 60 s, locked. Then straight to base, and this item stays at base until it ends. If the item ends first, so does Backoff.',
+      defer: 'A to ' + deferTarget('A') + ', B to ' + deferTarget('B') + ' (' + chipSide + ') for ' + deferDur() + ' s, then back to the item’s level over 30 s.',
+      cooldown: 'Down to base (A ' + cfg.base.A + ', B ' + cfg.base.B + ') for ' + cfg.cool + ' s, then back to the item’s level over 30 s.'
+    };
+    var help = '';
+    all('.act').forEach(function (b) {
+      var k = b.dataset.act, stronger = !!(h && RANK[h.kind] > RANK[k]), idle = k !== 'backoff' && !on;
+      $('tip-' + k).textContent = tips[k] + (stronger ? ' Not while ' + NAME[h.kind] + ' is running.' : idle ? ' Needs a session.' : '');
+      help += '<dt>' + NAME[k] + '</dt><dd>' + tips[k] + '</dd>';
+      b.dataset.on = !!(h && h.kind === k);
+      b.disabled = stronger || idle;
+    });
+    if ($('helpText').dataset.text !== help) { $('helpText').dataset.text = help; $('helpText').innerHTML = help; }
+
+    $('hold').hidden = !h;
+    if (h) {
+      var lockout = h.kind === 'backoff';
+      // nothing outlasts its item
+      var cut = run.status === 'running' && c.left < h.left;
+      var after = c.i < cfg.items.length - 1 ? 'straight to the next item' : 'the playlist is finished';
+      var shownLeft = cut ? c.left : h.left;
+      var room = Math.min(RAMP * 10, c.left - h.left);
+      $('left').textContent = mmss(shownLeft);
+      $('holdName').textContent = h.phase === 'ramp' ? NAME[h.kind] + ': going back'
+        : h.kind === 'backoff' ? 'Backoff: output is off and locked' : h.kind === 'defer' ? 'Defer: ' + chipSide : 'Cooldown: at base level';
+      $('holdNext').textContent = !on ? 'Nothing can start until this ends.'
+        : cut && (lockout || h.phase === 'ramp' || room <= 0) ? 'Until ' + c.name.toLowerCase() + ' ends, then ' + after + '.'
+        : h.phase === 'ramp' ? 'Slowly, then quickly, then slowly.'
+        : lockout ? 'Then straight to base. Nothing can raise the level until then.'
+        : run.status !== 'running' || room >= RAMP * 10 ? 'Then 30 s back to the level of ' + c.name.toLowerCase() + '.'
+        : 'Then ' + Math.ceil(room / 10) + ' s of the way back, until ' + c.name.toLowerCase() + ' ends.';
+      $('holdBar').style.width = (shownLeft / h.dur * 100) + '%';
+      $('endEarly').hidden = h.kind === 'backoff' || h.phase === 'ramp';
+    }
+
+    var newest = log.length + '|' + (log[0] || []).join(' ');
+    if (newest !== drawnLog) {
+      drawnLog = newest;
+      $('log').innerHTML = log.map(function (r) { return '<li><span class="num">' + r[0] + '</span><span>' + r[1] + '</span></li>'; }).join('');
+    }
+    if (view === 'play') chart();
+  }
+
+  // ---------- input ----------
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    var d = b.dataset;
+    if (d.act) press(d.act);
+    else if (d.view) view = d.view;
+    else if (d.speed) speed = +d.speed;
+    else if (d.dir) cfg.dir = d.dir;
+    else if (d.cool) cfg.cool = +d.cool;
+    else if (d.jump) jump(+d.jump);
+    else if (d.remove) { cfg.items.splice(+d.remove, 1); buildSetup(); }
+    else if (b.id === 'addItem') { var last = cfg.items[cfg.items.length - 1]; cfg.items.push({ A: last.A, B: last.B, min: last.min }); buildSetup(); }
+    else if (b.id === 'start') start();
+    else if (b.id === 'stop') stop();
+    else if (b.id === 'pause') { run.status = run.status === 'paused' ? 'running' : 'paused'; say(run.status === 'paused' ? 'Session paused: ' + levels(run, out) : 'Session resumed'); }
+    else if (b.id === 'endEarly') release(run, say);
+    else if (b.id === 'help') { $('helpText').hidden = !$('helpText').hidden; b.setAttribute('aria-expanded', !$('helpText').hidden); }
+    draw();
+  });
+  /** Takes a typed number into the settings; anything unusable is ignored, and an empty Defer field means the default. */
+  function typed(el) {
+    var v = el.value === '' ? null : Math.round(+el.value);
+    var fit = function (lo, hi) { return v === null || isNaN(v) ? null : clamp(v, lo, hi); };
+    if (el.id === 'amount') cfg.amount = fit(0, 50);
+    else if (el.id === 'dur') cfg.dur = fit(1, 120);
+    else if (el.id === 'baseA' || el.id === 'baseB') { if (fit(0, MAX) !== null) cfg.base[el.id.slice(-1)] = fit(0, MAX); }
+    else if (el.dataset.item) {
+      var key = el.dataset.key, n = key === 'min' ? fit(1, 120) : fit(0, MAX);
+      if (n !== null) cfg.items[+el.dataset.item][key] = n;
+    }
+  }
+  document.addEventListener('input', function (e) { typed(e.target); draw(); });
+  // on leaving a field, show what was actually taken
+  document.addEventListener('change', function () {
+    $('amount').value = cfg.amount === null ? '' : cfg.amount;
+    $('dur').value = cfg.dur === null ? '' : cfg.dur;
+    buildSetup();
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { stop(); draw(); } });
+  setInterval(function () { for (var i = 0; i < speed; i++) tick(); draw(); }, 100);
+
+  run = fresh();
+  buildSetup();
+  // ?state=defer|backoff|cooldown opens part way through a session, for a quick look
+  var q = new URLSearchParams(location.search).get('state');
+  if (q) {
+    start(); jump(q === 'backoff' ? 1 : 2);
+    if (RANK[q]) { press(q); for (var k = 0; k < 150; k++) tick(); }
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
