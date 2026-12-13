@@ -38,7 +38,8 @@ def make_state(link="ready"):
         "app": {"clientId": "x", "ping": {"ms": 24, "avg": 28, "max": 61, "silent": None}},
         "buttons": [None] * 10, "phone": {"press": None},
         "limits": {"ceiling": 200, "hardware": 200}, "prefs": {"theme": "system", "libDur": 30, "ovForm": {}},
-        "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 200, "limit": None} for c in "AB"},
+        "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 200, "limit": None, "hold": None, "atBase": False, "deferTo": 0} for c in "AB"},
+        "holdSettings": {"dir": "below", "amount": 20, "dur": 60, "cool": 90},
         "saved": {"playlists": [], "sessions": [], "overrides": []},
         "session": {"name": None, "dirty": False, "length": 1800, "status": "stopped", "elapsed": 0},
         "playlists": {"A": playlist(), "B": playlist()},
@@ -68,7 +69,7 @@ def make_multi_state():
              "device": s["device"], "channels": s["channels"], "playlists": s["playlists"], "overrides": s["overrides"]}
     second = {"key": "box-2", "name": "Box 2", "type": "COYOTE_020", "label": "Coyote 2.0", "connected": True, "ids": ["VPHsTkik"], "app": "x",
               "device": {"name": "Coyote 2.0", "slotId": "VPHsTkik", "battery": 64},
-              "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 120, "limit": None} for c in "AB"},
+              "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 120, "limit": None, "hold": None, "atBase": False, "deferTo": 0} for c in "AB"},
               "playlists": {"A": playlist(), "B": playlist()}, "overrides": {"A": None, "B": None}}
     s["boxes"] = [first, second]
     s["devices"] = [
@@ -77,6 +78,15 @@ def make_multi_state():
         {"app": "y", "slotId": "OPo1", "name": "Opossum", "type": "OVC_1", "label": None, "box": None, "battery": 50},
     ]
     return s
+
+
+def make_hold(kind, **kw):
+    """A held channel, as the server reports it."""
+    h = {"kind": kind, "phase": "hold", "free": False, "elapsed": 0, "left": {"backoff": 60, "defer": 60, "cooldown": 90}[kind],
+         "endIn": 10 if kind == "backoff" else 0, "then": "base" if kind == "backoff" else "climb", "canEnd": kind != "backoff",
+         "output": 0, "from": 0, "to": 0}
+    h.update(kw)
+    return h
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -254,7 +264,24 @@ class FakeConsole:
         if cmd.startswith("paw") and self.paw is not None:
             return self.apply_paw(cmd, arg)
         s = self.target(arg)
-        if cmd == "stopBox":
+        if cmd == "holdPress":
+            rank = {"defer": 1, "cooldown": 2, "backoff": 3}
+            boxes = self.state.get("boxes") or [self.state]
+            for b in (boxes if arg.get("box") == "all" else [s]):
+                for c in b["channels"].values():
+                    if b.get("connected", True) and not (c["hold"] and rank[c["hold"]["kind"]] > rank[arg["kind"]]):
+                        c["hold"] = make_hold(arg["kind"])
+        elif cmd == "holdEnd":
+            for b in (self.state.get("boxes") or [self.state]):
+                for c in b["channels"].values():
+                    h = c["hold"]
+                    if h and h["canEnd"] and h["kind"] == "backoff":
+                        c["hold"], c["level"] = None, c["base"]
+                    elif h and h["canEnd"]:
+                        h.update(phase="ramp", canEnd=False, then="level")
+        elif cmd == "setHolds":
+            self.state["holdSettings"].update(arg)
+        elif cmd == "stopBox":
             for c in "AB":
                 s["channels"][c]["base"] = 0
                 s["playlists"][c]["status"] = "stopped"
@@ -598,7 +625,7 @@ class Coverage(unittest.TestCase):
         "saveSession", "loadSession", "saveOverride", "deleteSaved", "sessionStart", "sessionPause", "sessionStop",
         "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs", "setButton",
         "pawScan", "pawPair", "pawConnect", "pawDisconnect", "pawForget", "pawRename", "pawAuto", "pawIdentify", "pawArm", "pawCap", "pawLoss",
-        "pawRuleSave", "pawRuleDelete", "pawRuleToggle", "pawRuleTry",
+        "pawRuleSave", "pawRuleDelete", "pawRuleToggle", "pawRuleTry", "holdPress", "holdEnd", "setHolds",
     }
 
     def test_every_page_command_is_reachable(self):
@@ -606,6 +633,133 @@ class Coverage(unittest.TestCase):
             src = f.read()
         for cmd in self.PAGE_COMMANDS:
             self.assertTrue('"%s"' % cmd in src, "dgctl.py never sends %s" % cmd)
+
+
+class Holds(unittest.TestCase):
+    """Backoff, Defer and Cooldown."""
+
+    def setUp(self):
+        self.c = FakeConsole()
+        self.addCleanup(self.c.close)
+        self.chans = self.c.state["channels"]
+
+    def sent(self):
+        return [(m["cmd"], m["arg"]) for m in self.c.received]
+
+    def test_each_button_holds_every_channel(self):
+        for command, said in (("defer", "for 1:00, then 30 s back"), ("cooldown", "down to base for 90 s"), ("backoff", "off for 60 s")):
+            code, out, err = run([command], self.c)
+            self.assertEqual(code, 0, err)
+            self.assertIn(said, out)
+            self.assertEqual(self.sent()[-1], ("holdPress", {"kind": command, "box": "all"}))
+        self.assertEqual({c["hold"]["kind"] for c in self.chans.values()}, {"backoff"})
+
+    def test_a_weaker_button_cannot_replace_a_stronger_one(self):
+        self.chans["A"]["hold"], self.chans["B"]["hold"] = make_hold("backoff"), make_hold("backoff")
+        code, _, err = run(["defer"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("cannot replace Backoff", err)
+        self.assertEqual(self.sent(), [])
+        self.chans["B"]["hold"] = None
+        code, out, _ = run(["cooldown"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Left as it was: channel A is held by Backoff", out)
+
+    def test_a_button_needs_a_connected_box(self):
+        c = FakeConsole(link="waiting")
+        self.addCleanup(c.close)
+        code, _, err = run(["backoff"], c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("needs a connected box", err)
+        self.assertEqual(c.received, [])
+
+    def test_box_holds_that_box_only(self):
+        c = FakeConsole(multi=True)
+        self.addCleanup(c.close)
+        self.assertEqual(run(["--box", "box-2", "backoff"], c)[0], 0)
+        self.assertEqual(c.received[-1]["arg"], {"kind": "backoff", "box": "box-2"})
+        self.assertIsNone(c.state["boxes"][0]["channels"]["A"]["hold"])
+        self.assertEqual(c.state["boxes"][1]["channels"]["A"]["hold"]["kind"], "backoff")
+        # a connected second box is enough when the first is not
+        c.state["boxes"][0]["connected"] = False
+        for ch in c.state["boxes"][1]["channels"].values():
+            ch["hold"] = None
+        self.assertEqual(run(["cooldown"], c)[0], 0)
+
+    def test_nothing_raises_a_held_channel_and_lowering_still_works(self):
+        self.chans["A"].update(base=40, level=0, hold=make_hold("backoff", left=42))
+        for argv in (["level", "A", "+5"], ["level", "A", "45"], ["override", "A", "+5", "8"], ["override", "both", "-5", "8"]):
+            code, _, err = run(argv, self.c)
+            self.assertEqual(code, dgctl.EXIT_FAILED, argv)
+            self.assertIn("held by Backoff (0:42 left)", err)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(run(["level", "A", "-5"], self.c)[0], 0)
+        self.assertEqual(run(["level", "B", "+5"], self.c)[0], 0)
+
+    def test_defer_above_is_a_raise_and_a_big_one_needs_yes(self):
+        self.c.state["holdSettings"]["dir"] = "above"
+        self.chans["A"].update(level=10, deferTo=60)
+        code, _, err = run(["defer"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(run(["defer", "--yes"], self.c)[0], 0)
+
+    def test_end_early(self):
+        code, _, err = run(["end-early"], self.c)
+        self.assertIn("nothing is held", err)
+        self.chans["A"]["hold"] = make_hold("backoff", endIn=7)
+        code, _, err = run(["end-early"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("can be ended in 0:07", err)
+        self.assertEqual(self.sent(), [])
+        self.chans["A"]["hold"] = make_hold("cooldown")
+        code, out, _ = run(["end-early"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("climbing back over 30 s", out)
+        code, _, err = run(["end-early"], self.c)
+        self.assertIn("already on its way back", err)
+
+    def test_ending_a_backoff_that_jumps_a_long_way_needs_yes(self):
+        self.chans["A"].update(base=50, level=0, hold=make_hold("backoff", canEnd=True, endIn=0))
+        code, _, err = run(["end-early"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.sent(), [])
+        code, out, _ = run(["end-early", "--yes"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("straight to base", out)
+
+    def test_holds_shows_and_sets_the_settings(self):
+        code, out, _ = run(["holds"], self.c)
+        self.assertIn("Defer 20 below the current level for 1:00; Cooldown 90 s at base", out)
+        self.assertEqual(self.sent(), [])
+        code, out, _ = run(["holds", "--above", "5", "--defer-time", "90", "--cooldown-time", "2m"], self.c)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent(), [("setHolds", {"dir": "above", "amount": 5, "dur": 90, "cool": 120})])
+        self.assertIn("Defer 5 above the current level for 1:30; Cooldown 120 s", out)
+
+    def test_settings_out_of_range_are_refused_before_sending(self):
+        for argv in (["--below", "51"], ["--defer-time", "3m"], ["--cooldown-time", "100"], ["--below", "5", "--above", "5"]):
+            self.assertEqual(run(["holds"] + argv, self.c)[0], dgctl.EXIT_USAGE, argv)
+        self.assertEqual(self.sent(), [])
+
+    def test_moving_a_running_defer_far_up_needs_yes(self):
+        self.chans["A"]["hold"] = make_hold("defer")
+        code, _, err = run(["holds", "--above", "20"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(run(["holds", "--above", "20", "--yes"], self.c)[0], 0)
+
+    def test_status_shows_what_is_held_and_stop_says_a_backoff_keeps_counting(self):
+        self.chans["A"]["hold"] = make_hold("backoff", left=42)
+        self.chans["B"]["hold"] = make_hold("defer", output=15, left=30)
+        _, out, _ = run(["status"], self.c)
+        self.assertIn("Backoff: off, 0:42 left, then straight to base", out)
+        self.assertIn("Defer: at 15, 0:30 left, then 30 s back", out)
+        _, out, _ = run(["stop"], self.c)
+        self.assertIn("Backoff keeps counting on channel A: 0:42 left", out)
 
 
 class SeveralBoxes(unittest.TestCase):

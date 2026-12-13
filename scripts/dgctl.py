@@ -9,6 +9,7 @@ It needs nothing but Python 3.8 or newer (the WebSocket client is built in).
     dgctl.py add A TIDE 60 --level +6
     dgctl.py play
     dgctl.py stop
+    dgctl.py backoff                    (also `defer` and `cooldown`: ease the channels off for a while; `end-early` ends it)
     dgctl.py --detect                   (the devices the apps report as connected)
     dgctl.py boxes                      (with more than one box; `--box box-2` says which one a command is for)
     dgctl.py paw                        (the Pawprints, the wireless buttons; `paw rule add ...` makes a rule for one)
@@ -38,6 +39,12 @@ BIG_RAISE = 30
 
 # The most one tap on a phone button may change a level by (src/buttons.rs).
 MAX_BUTTON_STEP = 5
+
+# Backoff, Defer and Cooldown (src/hold.rs). A later one replaces an earlier one, not the other way round.
+HOLD_NAME = {"defer": "Defer", "cooldown": "Cooldown", "backoff": "Backoff"}
+HOLD_RANK = {"defer": 1, "cooldown": 2, "backoff": 3}
+HOLD_THEN = {"base": "straight to base", "next": "straight to the next item", "finished": "the playlist is finished"}
+MAX_DEFER_AMOUNT, MAX_DEFER_SECS, COOLDOWN_SECS = 50, 120, (90, 120, 180)
 
 # The server's limits on durations, in seconds (src/model.rs).
 MIN_ITEM, MAX_ITEM, MAX_OVERRIDE, MAX_SESSION = 5, 1800, 600, 8 * 3600
@@ -390,12 +397,16 @@ class Console:
                             if k in tb["playlists"][ch]:
                                 b["playlists"][ch][k] = tb["playlists"][ch][k]
                         b["overrides"][ch] = tb["overrides"][ch]
+                        if "holds" in tb:
+                            b["channels"][ch]["hold"] = tb["holds"][ch]
             else:
                 for ch in ("A", "B"):
                     for k in ("index", "cursor", "order", "nextOrder", "pos", "status"):
                         if k in m["playlists"][ch]:
                             self.state["playlists"][ch][k] = m["playlists"][ch][k]
                     self.state["overrides"][ch] = m["overrides"][ch]
+                    if "holds" in m:
+                        self.state["channels"][ch]["hold"] = m["holds"][ch]
             self.state["session"]["status"] = m["session"]["status"]
             self.state["session"]["elapsed"] = m["session"]["elapsed"]
         return True
@@ -511,6 +522,22 @@ def wave_name(wf):
     return _WAVE_NAMES.get(wf, wf.replace("_", " ").title())
 
 
+def hold_text(hold):
+    """What a button is doing to a channel, from the server's numbers. The server does all the timing."""
+    name, left = HOLD_NAME.get(hold["kind"], hold["kind"]), fmt_time(hold["left"])
+    after = HOLD_THEN.get(hold["then"])
+    if hold["kind"] == "backoff":
+        return "%s: off, %s left, then %s" % (name, left, after)
+    if hold["phase"] == "ramp":
+        return "%s: going back, at %d, %s left%s" % (name, hold["output"], left, (", then " + after) if after else " (up to %d)" % hold["to"])
+    then = ", then 30 s back" if hold["then"] == "climb" else " until the item ends, then %s" % after
+    return "%s: at %d, %s left%s" % (name, hold["output"], left, then)
+
+
+def settings_text(h):
+    return "Defer %d %s the current level for %s; Cooldown %d s at base" % (h["amount"], h["dir"], fmt_time(h["dur"]), h["cool"])
+
+
 def status_lines(con):
     s = con.state
     lines = []
@@ -550,6 +577,10 @@ def status_lines(con):
         else:
             now = "empty"
         lines.append("Channel %s  %s   %s" % (ch, out, now))
+        if c.get("hold"):
+            lines.append("           " + hold_text(c["hold"]))
+        elif c.get("atBase") and items and p["status"] != "stopped":
+            lines.append("           held at base, %d, until this item ends (after a Backoff)" % c["base"])
         if items:
             tag = (" \"%s\"%s" % (p["name"], " (edited)" if p["dirty"] else "")) if p["name"] else " (not saved)"
             lines.append("           playlist%s, plays %s: %d item%s" % (tag, {"once": "once", "loop": "in a loop", "shuffle": "shuffled"}[p["mode"]], len(items), "" if len(items) == 1 else "s"))
@@ -633,7 +664,9 @@ def cmd_watch(con, args):
                     what = "%s %s %s/%s" % (p["status"], wave_name(it["wf"]), fmt_time(p["pos"]), fmt_time(it["dur"])) if it else ("empty" if not p["items"] else "stopped")
                     up = (bx["connected"] if bx else s["link"] == "ready")
                     label = ("%s " % bx["name"] if bx and len(boxes) > 1 else "") + ch
-                    parts.append("%s: out %d%s %s%s" % (label, c["level"], " (%s)" % circuit_text(c) if circuit_text(c) and up else "", what if up else "not connected", " [override %+d]" % o["delta"] if o and o["phase"] == "active" else ""))
+                    h = c.get("hold")
+                    held = " [%s %s]" % (HOLD_NAME.get(h["kind"], h["kind"]), fmt_time(h["left"])) if h else (" [at base]" if c.get("atBase") and it else "")
+                    parts.append("%s: out %d%s %s%s%s" % (label, c["level"], " (%s)" % circuit_text(c) if circuit_text(c) and up else "", what if up else "not connected", " [override %+d]" % o["delta"] if o and o["phase"] == "active" else "", held))
             se = s["session"]
             line = "%s | session %s %s | %s" % (" | ".join(parts), se["status"], fmt_progress(se).replace(" of ", "/").replace(", no length limit", ""), s["link"])
             now = time.monotonic()
@@ -653,15 +686,24 @@ def _box_stopped(b):
     return b["channels"]["A"]["base"] == 0 and b["channels"]["B"]["base"] == 0 and not b["overrides"]["A"] and not b["overrides"]["B"] and all(b["playlists"][c]["status"] == "stopped" for c in "AB")
 
 
+def note_backoff(con):
+    """Stop ends every button but a Backoff, which keeps counting: say so, since the level will not take a raise yet."""
+    for where, hold in held_channels(con, "all" if con.box_key in (None, "all") else con.box_key):
+        if hold["kind"] == "backoff":
+            print("Backoff keeps counting on %s: %s left, and nothing can raise it until then." % (where, fmt_time(hold["left"])))
+
+
 def cmd_stop(con, args):
     r = Result()
     if con.box_key not in (None, "all"):
         box = next(b for b in con.state["boxes"] if b["key"] == con.box_key)
         ok = r.done(con, "stopBox", {"box": con.box_key}, lambda s: _box_stopped(next(b for b in s["boxes"] if b["key"] == con.box_key)),
                     "Stopped %s. Its channels are at 0, its playlists are stopped and its overrides are cancelled. The other boxes carry on." % box["name"])
+        note_backoff(con)
         return EXIT_OK if ok else EXIT_FAILED
     ok = r.done(con, "stopAll", {}, lambda s: s["session"]["status"] == "stopped" and all(_box_stopped(b) for b in (s.get("boxes") or [s])),
                 "Stopped. Every channel is at 0, the session and playlists are stopped, and overrides are cancelled.")
+    note_backoff(con)
     return EXIT_OK if ok else EXIT_FAILED
 
 
@@ -740,6 +782,35 @@ def cmd_rename(con, args):
     return EXIT_OK if ok else EXIT_FAILED
 
 
+def box_list(con, key):
+    """(key, name, channels) for the boxes a command is for: "all", one by key, or (None) the first."""
+    boxes = con.state.get("boxes")
+    if not boxes:
+        return [(None, None, con.state["channels"])]
+    if key != "all":
+        boxes = [next((b for b in boxes if b["key"] == key), boxes[0])]
+    return [(b["key"], b["name"], b["channels"]) for b in boxes]
+
+
+def channel_label(con, name, ch):
+    return ("%s channel %s" % (name, ch)) if len(con.state.get("boxes") or []) > 1 else "channel %s" % ch
+
+
+def held_channels(con, key, chans="AB"):
+    """(what, hold) for every channel a button is holding, among the boxes a command is for."""
+    return [(channel_label(con, name, ch), channels[ch]["hold"])
+            for _, name, channels in box_list(con, key) for ch in chans if channels[ch].get("hold")]
+
+
+def refuse_if_held(con, chans, what):
+    """The server will not raise a held channel, nor put an override on one. Say so instead of sending."""
+    held = held_channels(con, con.box_key, chans)
+    if held:
+        where, hold = held[0]
+        raise Refused("%s is not possible: %s is held by %s (%s left), so nothing can raise it yet. Nothing was sent."
+                      % (what, where, HOLD_NAME.get(hold["kind"], hold["kind"]), fmt_time(hold["left"])))
+
+
 def cmd_level(con, args):
     con.require_box("Setting a level")
     r = Result()
@@ -749,12 +820,16 @@ def cmd_level(con, args):
         before = con.base(ch)
         if relative:
             target = clamp(before + amount, 0, con.cap(ch))
+            if amount > 0:
+                refuse_if_held(con, ch, "Raising a level")
             guard_raise(args, "Channel %s %+d" % (ch, amount), target - before)
             r.done(con, "bump", {"ch": ch, "delta": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d." % (ch, target, before))
         else:
             if amount < 0:
                 raise Usage("a level cannot be negative (use +5 or -5 to change it by an amount)")
             target = min(amount, con.cap(ch))
+            if target > before:
+                refuse_if_held(con, ch, "Raising a level")
             guard_raise(args, "Channel %s to %d" % (ch, amount), target - before)
             note = " (channel %s is limited to %d, so that is as far as it goes)" % (ch, con.cap(ch)) if amount > con.cap(ch) else ""
             r.done(con, "intensity", {"ch": ch, "target": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d.%s" % (ch, target, before, note))
@@ -1094,6 +1169,7 @@ def override_args(con, args):
 def cmd_override(con, args):
     con.require_box("An override")
     w, chans, delta, dur, every, times = override_args(con, args)
+    refuse_if_held(con, chans, "An override")
     if delta > 0:
         guard_raise(args, "An override of %+d" % delta, delta)
     r = Result()
@@ -1126,6 +1202,7 @@ def cmd_preset(con, args):
             raise Refused("no override preset called \"%s\". Saved: %s" % (args.name, names))
         o = found[0]
         chans = parse_channels(args.channel) if args.channel_given else parse_channels(o["ch"])
+        refuse_if_held(con, chans, "An override")
         if o["delta"] > 0:
             guard_raise(args, "The preset \"%s\" (%+d)" % (o["name"], o["delta"]), o["delta"])
         r = Result()
@@ -1136,6 +1213,126 @@ def cmd_preset(con, args):
     r = Result()
     arg = {"name": args.name, "ch": chsel(chans), "delta": delta, "dur": dur, "wf": w["id"], "every": every, "times": times}
     r.done(con, "saveOverride", arg, lambda s: args.name.lower() in [o["name"].lower() for o in s["saved"]["overrides"]], "Saved the override preset \"%s\". It is not run: use `override` to run one." % args.name)
+    return EXIT_OK if r.ok else EXIT_FAILED
+
+
+# ---- Backoff, Defer and Cooldown ----
+
+def cmd_hold(kind):
+    def run(con, args):
+        name = HOLD_NAME[kind]
+        key = con.box_key or "all"          # as on the page: every box, unless --box names one
+        boxes = con.state.get("boxes") or []
+        chosen = box_list(con, key)
+        up = [(k, n, c) for k, n, c in chosen if (con.ready if k is None else next(b for b in boxes if b["key"] == k)["connected"])]
+        if not up:
+            raise Refused("%s needs a connected box, and there is none. Nothing was sent." % name)
+        take, kept = [], []                 # channels it will hold, and those a stronger button keeps
+        for k, n, channels in up:
+            for ch in "AB":
+                h = channels[ch].get("hold")
+                if h and HOLD_RANK[h["kind"]] > HOLD_RANK[kind]:
+                    kept.append((channel_label(con, n, ch), h["kind"]))
+                else:
+                    take.append((k, n, ch, channels[ch]))
+        if not take:
+            raise Refused("%s cannot replace %s, which is holding every channel. Nothing was sent." % (name, HOLD_NAME[kept[0][1]]))
+        cfg = con.state.get("holdSettings")
+        if cfg is None:
+            raise Refused("this server has no Backoff, Defer or Cooldown (it is older than they are). Nothing was sent.")
+        if kind == "defer" and cfg["dir"] == "above":
+            for _, n, ch, c in take:
+                guard_raise(args, "Defer on %s" % channel_label(con, n, ch), c.get("deferTo", 0) - c["level"])
+
+        def held(s):
+            for k, _, ch, _ in take:
+                channels = s["channels"] if k is None else next(b for b in s["boxes"] if b["key"] == k)["channels"]
+                h = channels[ch].get("hold")
+                if not h or h["kind"] != kind or h["phase"] != "hold":
+                    return False
+            return True
+
+        levels = ", ".join("%s to %d" % (channel_label(con, n, ch), c.get("deferTo", 0)) for _, n, ch, c in take)
+        what = {"backoff": "Backoff: off for 60 s, then straight to base until the item ends.",
+                "defer": "Defer: %s for %s, then 30 s back." % (levels, fmt_time(cfg["dur"])),
+                "cooldown": "Cooldown: down to base for %d s, then 30 s back." % cfg["cool"]}[kind]
+        r = Result()
+        r.done(con, "holdPress", {"kind": kind, "box": key}, held, what, settle=0.35)
+        for where, other in kept:
+            print("Left as it was: %s is held by %s." % (where, HOLD_NAME[other]))
+        return EXIT_OK if r.ok else EXIT_FAILED
+    return run
+
+
+cmd_backoff, cmd_defer, cmd_cooldown = cmd_hold("backoff"), cmd_hold("defer"), cmd_hold("cooldown")
+
+
+def cmd_end_early(con, args):
+    if con.box_key not in (None, "all"):
+        raise Usage("`end-early` acts on every box; leave --box out")
+    held = [(k, n, ch, c) for k, n, channels in box_list(con, "all") for ch in "AB" for c in [channels[ch]] if c.get("hold")]
+    if not held:
+        raise Refused("nothing is held, so there is nothing to end. Nothing was sent.")
+    open_ = [x for x in held if x[3]["hold"]["canEnd"]]
+    if not open_:
+        waits = [x[3]["hold"]["endIn"] for x in held if x[3]["hold"]["kind"] == "backoff"]
+        if waits:
+            raise Refused("a Backoff is off at least 10 s: it can be ended in %s. Nothing was sent." % fmt_time(min(waits)))
+        raise Refused("it is already on its way back. Nothing was sent.")
+    # ending a Backoff puts the channel straight back to base, which is a raise made at once
+    for _, n, ch, c in open_:
+        if c["hold"]["kind"] == "backoff":
+            guard_raise(args, "Ending the Backoff on %s" % channel_label(con, n, ch), c["base"] - c["level"])
+
+    def ended(s):
+        for k, _, ch, c in open_:
+            channels = s["channels"] if k is None else next(b for b in s["boxes"] if b["key"] == k)["channels"]
+            h = channels[ch].get("hold")
+            if h and (c["hold"]["kind"] == "backoff" or h["phase"] != "ramp"):
+                return False
+        return True
+
+    said = []
+    for _, n, ch, c in open_:
+        where, kind = channel_label(con, n, ch), c["hold"]["kind"]
+        said.append("%s on %s ended: %s" % (HOLD_NAME[kind], where, "straight to base" if kind == "backoff" else "climbing back over 30 s"))
+    r = Result()
+    r.done(con, "holdEnd", {}, ended, "; ".join(said) + ".")
+    return EXIT_OK if r.ok else EXIT_FAILED
+
+
+def cmd_holds(con, args):
+    cfg = con.state.get("holdSettings")
+    if cfg is None:
+        raise Refused("this server has no Backoff, Defer or Cooldown (it is older than they are). Nothing was sent.")
+    arg = {}
+    for side in ("below", "above"):
+        amount = getattr(args, side)
+        if amount is not None:
+            if not 0 <= amount <= MAX_DEFER_AMOUNT:
+                raise Usage("--%s must be 0 to %d" % (side, MAX_DEFER_AMOUNT))
+            arg["dir"], arg["amount"] = side, amount
+    if args.defer_time is not None:
+        arg["dur"] = parse_duration(args.defer_time)
+        if not 1 <= arg["dur"] <= MAX_DEFER_SECS:
+            raise Usage("a Defer lasts 1 to %d seconds" % MAX_DEFER_SECS)
+    if args.cooldown_time is not None:
+        arg["cool"] = parse_duration(args.cooldown_time)
+        if arg["cool"] not in COOLDOWN_SECS:
+            raise Usage("a Cooldown lasts %s seconds" % ", ".join(map(str, COOLDOWN_SECS)))
+    held = held_channels(con, "all")
+    if not arg:
+        print(settings_text(cfg) + ". Backoff is fixed: off for 60 s.")
+        for where, hold in held:
+            print("%s: %s" % (where[0].upper() + where[1:], hold_text(hold)))
+        return EXIT_OK
+    # a change applies to a running Defer at once, so moving it up is a raise
+    signed = lambda h: h["amount"] if h["dir"] == "above" else -h["amount"]
+    if any(h["kind"] == "defer" and h["phase"] == "hold" for _, h in held):
+        guard_raise(args, "This change to a running Defer", signed(dict(cfg, **arg)) - signed(cfg))
+    want = dict(cfg, **arg)
+    r = Result()
+    r.done(con, "setHolds", arg, lambda s: s["holdSettings"] == want, "Saved: %s." % settings_text(want))
     return EXIT_OK if r.ok else EXIT_FAILED
 
 
@@ -1939,6 +2136,16 @@ def build_parser():
     sp.add_argument("--full", action="store_true", help="also list every playlist item")
     add("watch", cmd_watch, "show live progress until Ctrl-C")
     add("stop", cmd_stop, "EMERGENCY STOP: every channel to 0, everything stopped, overrides cancelled (with --box, that box only)")
+    add("backoff", cmd_backoff, "Backoff: every channel off for 60 s, then straight to base until the item ends (with --box, that box only)")
+    add("defer", cmd_defer, "Defer: every channel a set amount from its current level for a set time, then 30 s back (see `holds`; --box for one box)")
+    add("cooldown", cmd_cooldown, "Cooldown: every channel down to base for a set time, then 30 s back (see `holds`; --box for one box)")
+    add("end-early", cmd_end_early, "end early whatever Backoff, Defer or Cooldown is holding, on every box")
+    sp = add("holds", cmd_holds, "show or set what Defer and Cooldown do, and what is being held")
+    side = sp.add_mutually_exclusive_group()
+    side.add_argument("--below", type=int, help="Defer goes this far below the current level (0 to %d)" % MAX_DEFER_AMOUNT)
+    side.add_argument("--above", type=int, help="Defer goes this far above it")
+    sp.add_argument("--defer-time", help="how long a Defer lasts: 1 to %d seconds" % MAX_DEFER_SECS)
+    sp.add_argument("--cooldown-time", help="how long a Cooldown lasts: %s" % ", ".join(map(str, COOLDOWN_SECS)))
     sp = add("detect", cmd_detect, "list the devices the apps report as connected, driven by this program or not (`--detect` does the same)")
     sp.add_argument("--json", action="store_true", help="print them as JSON")
     sp = add("boxes", cmd_boxes, "list the boxes: key, name, type, whether connected, the ID the app gave it, levels")

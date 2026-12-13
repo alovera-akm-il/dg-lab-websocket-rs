@@ -17,6 +17,7 @@ Read this once: the commands drive a device that delivers electric current to a 
 - [Safety](#safety)
 - [Writing times, levels and names](#writing-times-levels-and-names)
 - [Commands](#commands)
+- [Backoff, Defer and Cooldown](#backoff-defer-and-cooldown)
 - [Several boxes](#several-boxes)
 - [Pawprints and their rules](#pawprints-and-their-rules)
 - [Everything the page can do](#everything-the-page-can-do)
@@ -38,6 +39,7 @@ dgctl.py add A "air waves" 90s --level +4
 dgctl.py mode A loop
 dgctl.py play A                       # start channel A
 dgctl.py override A +10 8             # for 8 seconds, add 10 to channel A's level
+dgctl.py backoff                      # both channels off for 60 s, on every box (also: defer, cooldown, end-early)
 dgctl.py stop                         # EMERGENCY STOP
 dgctl.py --detect                     # which devices are connected (exits 1 if none)
 dgctl.py boxes                        # with more than one box: which are there (then use --box, see Several boxes)
@@ -63,9 +65,10 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 
 ## Safety
 
-- **`stop` is always allowed and needs nothing.** It sets every channel of every box to 0, stops every playlist and the session, cancels overrides, and clears what the boxes have queued (`stop --box <key>` does that for one box only). It works even when no box is connected. Put it where you can type it fast.
+- **`stop` is always allowed and needs nothing.** It sets every channel of every box to 0, stops every playlist and the session, cancels overrides, and clears what the boxes have queued (`stop --box <key>` does that for one box only). It works even when no box is connected. Put it where you can type it fast. It ends a Defer or Cooldown too; a Backoff keeps counting its minute, and `stop` says so.
+- **Nothing raises a held channel.** While [Backoff, Defer or Cooldown](#backoff-defer-and-cooldown) holds a channel, `level` upwards, `override` and `preset run` are refused (`... is held by Backoff (0:42 left) ... Nothing was sent.`). Lowering still works.
 - **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
-- **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`.
+- **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`. The same goes for ending a Backoff early when base is more than 30 (it jumps straight back), for a `defer` set to go above the current level, and for moving a running Defer up.
 - **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
 - **Loading never starts anything.** `load` and `session load` leave things stopped. A playlist holds no level; a **session** does: `session load` sets the base level of every channel of every connected box that the session has one for, held to the channel's limit. A load that would raise a level by more than 30 is refused unless you add `--yes`, like any other big raise, and says which channel.
 - **Pawprint rules start off, and `stop` does not switch them off.** A rule can change levels, so the switch (`paw arm`) is off every time the server starts, and a new rule is a **dry run** (it logs what it would do and sends nothing) until you give it `--live`. What the rules may add to a channel is capped by `paw limit` (default +25, at most 100, all rules and every layer of a stack together; a reduction is never limited), and the max intensity and each channel's own limit still apply on top. The console's `stop` sets everything to 0 but a rule can fire again after it: **`paw arm off` is how you stop the rules.** See [Pawprints and their rules](#pawprints-and-their-rules).
@@ -269,6 +272,38 @@ Everything except stop needs the box, and the phone's tap says so if there is no
 | `raw '<json>'` | Send any command in the page's own format, for example `raw '{"cmd":"bump","arg":{"ch":"A","delta":2}}'`. Add `--json-out` to print the state afterwards. No safety checks are applied to it. |
 | `manual` | Print this manual. |
 
+## Backoff, Defer and Cooldown
+
+Three buttons that ease a channel off for a while without touching its playlist. Item timers and the session clock keep running, and each channel is released when its own item ends. The server does the holding and the timing; these commands only press the buttons.
+
+```bash
+dgctl.py backoff                       # off for 60 s, then straight to base until the item ends
+dgctl.py defer                         # below (or above) the level each channel is at now, for a while, then 30 s back
+dgctl.py cooldown                      # down to base for a while, then 30 s back
+dgctl.py end-early                     # end whatever can be ended now
+dgctl.py holds                         # what Defer and Cooldown are set to, and what is held
+dgctl.py holds --below 15 --defer-time 90 --cooldown-time 3m
+dgctl.py --box box-2 backoff           # one box only
+```
+
+| Command | What it does |
+| --- | --- |
+| `backoff` | Both channels to 0 for 60 s, then straight to base, and the item playing stays at base until it ends. If the item ends first the Backoff ends with it, but a channel is always off for at least 10 s. Nothing about it can be set. |
+| `defer` | Each channel goes a set amount below (or above) the level it is at when pressed, never under 0, for a set time, then climbs back to the item's level along an S-shaped curve over 30 s. Pressing it again starts its time again without stepping further. It says what level each channel goes to. |
+| `cooldown` | Each channel goes down to base (one already lower stays put) for a set time, then climbs back the same way. |
+| `end-early` | A Defer or Cooldown starts its 30 s climb now. A Backoff that has been off for 10 s goes straight to base. It acts on every box, so it takes no `--box`. |
+| `holds` | Shows the settings and every held channel. |
+| `holds --below N` or `--above N` | How far a Defer goes from the current level, 0 to 50 (default 20 below). |
+| `holds --defer-time T` | How long a Defer lasts, 1 to 120 seconds (default 60). |
+| `holds --cooldown-time T` | How long a Cooldown lasts: 90, 120 or 180 seconds (default 90). |
+
+- **Every box, unless you say.** Like the buttons on the page, `backoff`, `defer` and `cooldown` act on every connected box. `--box <key>` narrows them to one. (Most other commands act on the first box when you leave it out.)
+- **Backoff outranks Cooldown, which outranks Defer.** A weaker button cannot replace a stronger one: if it would hold nothing it is refused, and if only some channels are stronger it says which were left as they were.
+- **Settings apply at once**, including to a Defer or Cooldown that is running. They are saved in `config.json` and with a saved session, so `session load` brings them back.
+- Pressing one cancels any override on the channels it holds.
+- `status` shows a line under each held channel, with the time left and what follows, and `watch` counts it down. A channel at base after a Backoff says so.
+- The server does not keep holds across a restart.
+
 ## Several boxes
 
 When the app shows more than one box (a Coyote 3.0 and a 2.0, for example), each is a **box** with a key (`box-1`, `box-2`, in the order they first connected), a name you can change, and its own two channels, levels, playlists and overrides.
@@ -287,7 +322,7 @@ dgctl.py stop                          # stop every box
 
 A box is **added** when it connects to the DG-LAB app, and **removed** with `forget` once it is not connected. A connected box cannot be forgotten (it would only come back): `forget` says so and sends nothing, and you disconnect it in the app first. The first box is whichever is first in `boxes`, so forgetting the first one makes the next one the first. Keys (`box-2`) are never reused.
 
-Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the `session` commands (start, pause, stop, save, load, clear) and `max` are about everything, not one box. Only the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
+Left out, `--box` is the **first** box, so every command works as it did with one. `status` lists the boxes and says which one the commands act on. `stop`, the `session` commands (start, pause, stop, save, load, clear) and `max` are about everything, not one box. So are `backoff`, `defer` and `cooldown` when `--box` is left out, and `end-early` and `holds` always. Only the phone buttons use the first box. A 2.0 takes its own frame format and the program converts the waveforms for it, so you never need to think about that here.
 
 ## Pawprints and their rules
 
@@ -405,6 +440,10 @@ Each action in the page and the command that does it:
 | Override: send, cancel | `override`, `override-cancel` |
 | Override presets: save, delete, use | `preset save`, `delete preset`, `preset run` |
 | Phone buttons (Settings) | `buttons`, `button` |
+| Backoff, Defer, Cooldown | `backoff`, `defer`, `cooldown` |
+| End early (the bar at the bottom) | `end-early` |
+| Defer's side, amount and time, and Cooldown's time | `holds --below`, `--above`, `--defer-time`, `--cooldown-time` |
+| The countdowns and what follows | `holds`, `status`, `watch` |
 | Pawprints: look, pair, connect, disconnect, forget, rename, connect by itself, identify | `paw scan`, `paw pair`, `paw connect`, `paw disconnect`, `paw forget`, `paw rename`, `paw auto`, `paw identify` |
 | Pawprint live readings | `paw live` |
 | Pawprint rules: the switch, the limit, the link-loss choice (Safety tab) | `paw arm`, `paw limit`, `paw loss` |
@@ -467,6 +506,10 @@ Notes for scripts:
 | `The rule was not saved: ...` (printed by `paw rule add` or `set`) | The server's reason: a rule needs one to six triggers and a Pawprint that is saved. |
 | `Sent, but the server's state did not change as expected.` | The server did not apply it. Run `status`, and check the server's terminal or its log in `~/.logs/dg-lab-websocket/`. Try a longer `--timeout` if the box is slow to answer. |
 | `would raise the level by N at once ... --yes` | The safety check on big raises. Check the number. |
+| `... channel A is held by Backoff (0:42 left), so nothing can raise it yet.` | Wait, or `end-early`. |
+| `Defer cannot replace Cooldown, which is holding every channel.` | A stronger button is in effect. `end-early` it first, or let it run. |
+| `a Backoff is off at least 10 s: it can be ended in ...` | A Backoff cannot be ended in its first 10 seconds. |
+| `this server has no Backoff, Defer or Cooldown` | The server is older than the three buttons. Update it: run `scripts/service/install.sh` again. |
 | A level looks lower than you set | The box has its own soft limit, or the max intensity is lower. `status` shows both. |
 | `there is no box 'box-9'. The boxes are: box-1, box-2.` | `--box`, `rename` or `forget` was given a key that does not exist. `boxes` lists them. |
 | `This server does not report boxes.` | An older server that knows of one box. Everything works without `--box`. |
@@ -492,4 +535,4 @@ The Pawprint commands use two more kinds of message on the same socket: `{"t":"p
 python3 scripts/test_dgctl.py
 ```
 
-They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent. They also cover `--detect` and `detect --json` (with devices, with none, and against a server that does not list them), forgetting a box (and refusing a connected one), sessions that hold every box's levels and playlists, the refusal of a multi-box session when a box is missing or was forgotten, the `--yes` check on a load that raises a level a lot, sessions without levels, and `session clear`. For the Pawprint commands the fake console also holds a Pawprint list and rules, and the tests check what each command sends and says: scanning and pairing (and refusing a bad address before sending), naming a Pawprint by a part of its name or address, connecting, disconnecting and forgetting, the switch, the limit (and refusing one out of range), the link-loss choice, a server without Pawprints, reading every trigger and action word, making a rule as a dry run with the right box, channel and limits, refusing an incomplete one before anything is sent, showing the server's reason when it refuses one, editing only what was named (and keeping the stacking choice), listing rules in words with their stacks, and switching, trying and deleting them. 86 tests.
+They run against a small fake console started inside the test, so they need no server and no box. They cover the parsers, the WebSocket client (frames in tiny pieces, large messages, ping), every safety check (nothing is sent when it should not be), the commands, and that every command the page can send is reachable from here. With a fake console that has two boxes, they check that `--box` names the box in commands and that the checks read that box, that `stop` and `stop --box` reach the right boxes, `boxes` and `rename`, and that an unknown box is refused before anything is sent. They also cover `--detect` and `detect --json` (with devices, with none, and against a server that does not list them), forgetting a box (and refusing a connected one), sessions that hold every box's levels and playlists, the refusal of a multi-box session when a box is missing or was forgotten, the `--yes` check on a load that raises a level a lot, sessions without levels, and `session clear`. For the Pawprint commands the fake console also holds a Pawprint list and rules, and the tests check what each command sends and says: scanning and pairing (and refusing a bad address before sending), naming a Pawprint by a part of its name or address, connecting, disconnecting and forgetting, the switch, the limit (and refusing one out of range), the link-loss choice, a server without Pawprints, reading every trigger and action word, making a rule as a dry run with the right box, channel and limits, refusing an incomplete one before anything is sent, showing the server's reason when it refuses one, editing only what was named (and keeping the stacking choice), listing rules in words with their stacks, and switching, trying and deleting them. For Backoff, Defer and Cooldown they check that each button holds every box unless `--box` names one, that a weaker button cannot replace a stronger one, that nothing is sent to raise a held channel while lowering still works, `end-early` before and after a Backoff's first 10 seconds, the `--yes` checks, the settings and their ranges, and what `status` and `stop` say. 98 tests.

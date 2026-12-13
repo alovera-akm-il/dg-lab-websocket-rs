@@ -1,6 +1,6 @@
 # web/
 
-The browser UI for the Coyote console. Today it runs against a fake backend so the design can be reviewed; the Rust server will embed and serve this folder.
+The browser UI for the Coyote console. The Rust server embeds and serves this folder; a fake backend (`?mock`) shows the design with no server.
 
 ## Running it
 
@@ -36,25 +36,50 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
 - `send(cmd, arg)`: commands
   - Per channel (`ch` is `'A'`, `'B'`, or omitted/`'AB'` for both): `play`, `pause`, `halt`, `next`, `prev`, `mode {mode: 'once' | 'loop' | 'shuffle'}`, `add {wf, dur, level}`, `clear`, `cancelOverride`.
   - Per item (`ch` plus an item `id` or `index`): `jump`, `remove`, `move`, `update {dur?, level?}`.
+  - Several boxes: the commands about a channel or a playlist also take `box` (a key such as `box-2`; left out, the first box; `'all'` for every box where that makes sense). And `stopBox {box}`, `renameBox {box, name}`, `forgetBox {box}`.
   - Base level (`ch`): `intensity {target}`, `bump {delta}`.
   - Session: `sessionStart`, `sessionPause`, `sessionStop`, `sessionLength {length}` (seconds, `0` = until stopped).
-  - Saved library: `save {ch, name}`, `load {ch, name}`, `saveSession {name}`, `loadSession {name}`, `saveOverride {name, ...params}`, `deleteSaved {kind, name}`.
+  - Saved library: `save {ch, name}`, `load {ch, name}`, `saveSession {name}`, `loadSession {name}`, `saveOverride {name, ...params}`, `deleteSaved {kind, name}`. `clearSession` empties every playlist and forgets the loaded session.
   - `override {ch, delta, dur, wf, every, times}`: `delta` is the signed amount added to (+) or removed from (-) the channel's level for `dur` seconds. `every` and `times` are `0` for a one-off; `times: 0` with `every > 0` repeats until cancelled.
-  - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200) and `setPrefs {theme?, libDur?, ovForm?}`.
+  - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200), `setPrefs {theme?, libDur?, ovForm?}` and `setButton {n, action}` (what one of the phone app's ten buttons does).
   - `stopAll`: stops the session and playback, cancels overrides and sets both base levels to 0.
-  - `holdPress {kind: 'backoff' | 'defer' | 'cooldown', box?}` (both channels; `box: 'all'` for every box), `holdEnd {}` (ends early whatever can be ended, on every box) and `setHolds {dir?: 'below' | 'above', amount?, dur?, cool?}`.
+  - `holdPress`, `holdEnd`, `setHolds`: see [Backoff, Defer and Cooldown](#backoff-defer-and-cooldown).
 
 State, in short:
 
-- `channels.A/.B`: `{base, level, target, hold, atBase, deferTo}`. `deferTo` is where a Defer pressed now would put the channel. `hold` is `null` or `{kind, phase: 'hold' | 'ramp', elapsed, left, endIn, then, canEnd, output, from, to, free}`. The server does all the timing and the page only shows it: `left` is the seconds left of this step, `then` what follows (`base`, `climb`, `level`, or `next` / `finished` when the item ends first), `endIn` the seconds until a Backoff can be ended early, `output` the level it asks for now, `from` and `to` the two ends of the climb, and `free` a Backoff that a Stop has been through, and `atBase` means the item playing stays at base after a Backoff. `base` is what the person set, `level` what the box reports, `target` what the controller is steering toward (base plus the playing item's level, plus or minus an override's change).
+- `channels.A/.B`: `{base, level, target, hold, atBase, deferTo}`. `base` is what the person set, `level` what the box reports, `target` what the controller is steering toward (base plus the playing item's level, plus or minus an override's change, unless the channel is held). `hold`, `atBase` and `deferTo` are described under [Backoff, Defer and Cooldown](#backoff-defer-and-cooldown).
+- `boxes`: one entry for each box, with its own `channels`, `playlists`, `overrides` and `device`. The top-level ones are the first box's. A `tick` has `boxes` too.
 - `playlists.A/.B`: `{items, mode, status, index, cursor, order, nextOrder, pos, name, dirty, held}`. Items are `{id, wf, dur, level}`; the list they are in decides the channel, and `level` is relative to the channel's base. `order` is the play order for the current pass (item indexes) and `nextOrder` the next pass; `cursor` is the position in `order`. `name` is the saved playlist it came from, `dirty` means edited since, `held` means an override is running on that channel.
 - `session`: `{name, dirty, length, status: 'stopped' | 'running' | 'paused' | 'finished', elapsed}`.
 - `overrides.A/.B`: `null` or `{wf, delta, dur, every, times, runIndex, phase: 'active' | 'waiting', elapsed, nextIn}`.
 - `limits`: `{ceiling, hardware}`. `ceiling` is the max intensity (default 200, edited in Settings); `hardware` is the box's highest, 200.
-- `holdSettings`: `{dir, amount, dur, cool}`, saved in `config.json` and with a saved session.
+- `holdSettings`: `{dir, amount, dur, cool}`, see [Backoff, Defer and Cooldown](#backoff-defer-and-cooldown).
 - `prefs`: `{theme: 'system' | 'light' | 'dark', libDur, ovForm}`, saved in `config.json` so they follow you across devices.
 - `config`: `{dir, library: {playlists, sessions, overrides}}`, where each library entry is `{name, slug}`. This mirrors the index `config.json` keeps of the saved files, and Settings lists it.
-- `saved`: `{playlists: [{name, mode, items:[{wf, dur, level}]}], sessions: [{name, length, A:{mode, items}, B:{mode, items}}], overrides: [{name, ch, delta, dur, wf, every, times}]}`. The mock keeps it in `localStorage`; the server will keep it as one JSON file per item in `~/.config/dg-lab-websocket/playlists/`, `sessions/` and `overrides/` (see `docs/RESEARCH.md`, section 6.10).
+- `saved`: `{playlists: [{name, mode, items:[{wf, dur, level}]}], sessions: [{name, length, A:{mode, items}, B:{mode, items}}], overrides: [{name, ch, delta, dur, wf, every, times}]}`. The mock keeps it in `localStorage`; the server keeps it as one JSON file per item in `~/.config/dg-lab-websocket/playlists/`, `sessions/` and `overrides/` (see `docs/RESEARCH.md`, section 6.10).
+
+## Backoff, Defer and Cooldown
+
+`js/holds.js` draws the panel under Session, the pinned "End early" bar, and what the rest of the page shows of a held channel. The server does the holding and all the timing (`src/hold.rs`); the page shows what it was last sent, and only draws the scope's curve on between messages, as it does for a playlist.
+
+**To the server**
+
+| Command | What it does |
+| --- | --- |
+| `holdPress {kind: 'backoff' \| 'defer' \| 'cooldown', box?}` | Holds both channels of a box; `box: 'all'` (what the page sends) for every box. A channel held by a stronger button is left alone (Backoff, then Cooldown, then Defer). It cancels the override on the channels it holds. A box that is not connected is skipped. |
+| `holdEnd {}` | Ends early whatever can be ended, on every box: a Defer or Cooldown starts its climb; a Backoff at least 10 s old goes straight to base. |
+| `setHolds {dir?: 'below' \| 'above', amount?, dur?, cool?}` | Changes only what is given, applies to a running hold at once, and is saved. `amount` is held to 0 to 50, `dur` to 1 to 120 s, and `cool` is 90, 120 or 180 (anything else becomes 90). |
+
+**From the server**
+
+- `holdSettings`: `{dir, amount, dur, cool}`, saved in `config.json` and with a saved session.
+- `channels.A/.B.hold`: `null`, or `{kind, phase: 'hold' | 'ramp', elapsed, left, endIn, then, canEnd, output, from, to, free}`. `elapsed` and `left` are seconds in and left of this step; `then` is what follows (`base`, `climb`, `level` when the climb is what is running, or `next` / `finished` when the item ends first); `endIn` is the seconds until a Backoff can be ended early; `output` is the level the hold asks for now; `from` and `to` are the two ends of the climb; `free` marks a Backoff that a Stop has been through. A `tick` carries the holds as `holds: {A, B}`, for each box as well.
+- `channels.A/.B.atBase`: the item playing stays at base, after a Backoff has run its time.
+- `channels.A/.B.deferTo`: where a Defer pressed now would put the channel, which the panel shows before you press.
+
+**While a channel is held** the server raises nothing on it: `intensity` or `bump` upwards and `override` are refused (a `notice` says why), and a turn up of the wheel on the box is brought back down. The page greys out the channel's `+` buttons and Send override to match. `stopAll` ends a Defer or Cooldown but not a Backoff. An item ending releases a Defer or Cooldown at once, and a Backoff once the channel has been off for 10 s.
+
+`js/mock-backend.js` behaves the same way, so the buttons can be tried with `?mock`. `scripts/dgctl.py` sends the same three commands from a terminal.
 
 ## Vendored libraries
 
