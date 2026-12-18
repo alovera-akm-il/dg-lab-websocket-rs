@@ -22,6 +22,8 @@ Then open the address it prints (`http://<your wifi address>:4000/`), put your p
 
 The release binary is self-contained: the page and its assets are built into it.
 
+To pair the app from outside your home instead, put the console on your tailnet and switch the pairing card to **Tailscale** (see [Remote access over Tailscale](#remote-access-over-tailscale)).
+
 ### Options
 
 Everything has a default, and settings are saved in `~/.config/dg-lab-websocket/config.json`. Flags apply to that run only and are never written back.
@@ -40,6 +42,31 @@ Everything has a default, and settings are saved in `~/.config/dg-lab-websocket/
 | `--sim-pawprint` | Use two simulated Pawprints instead of Bluetooth, to try the page without the hardware |
 
 Set `RUST_LOG=debug` for more detail (in the terminal and the log files).
+
+## Remote access over Tailscale
+
+If the console is put on your tailnet with `tailscale serve` (for example `https://host.tailnet.ts.net:4000/`, forwarding to `127.0.0.1:4000`), the DG-LAB app can be paired through Tailscale as well, from outside your home. The **Wi-Fi | Tailscale** toggle at the top of the pairing card (also **Settings, Remote access**, or `dgctl.py remote on`) makes the pairing code and address give that address, `wss://host.tailnet.ts.net:4000/v4?tid=...`, instead of the Wi-Fi one; choosing Wi-Fi gives the Wi-Fi address again. The phone needs the Tailscale app, signed in to the same tailnet.
+
+- **It only changes the pairing code.** The console opens no new listener and does not set Tailscale up. The page is reached at the same Serve address as before.
+- **The address is found by asking Tailscale.** The console runs `tailscale serve status --json` and takes the entry whose `/` forwards to its own port (checked again every minute while the switch is on). If there is none, the page says so and shows the command that adds one (`tailscale serve --bg --https=4000 http://127.0.0.1:4000`); the code stays on the Wi-Fi address until there is. If the console cannot run `tailscale` (for example it runs as a service that cannot see it), put the address in `config.json` instead: `"remoteUrl": "https://host.tailnet.ts.net:4000"`.
+- **It does not disconnect anything.** An app that is already paired stays paired when the switch changes; only a new scan uses the new address.
+- **Saved.** The switch is kept in `config.json` (`"remote"`), so it is as you left it after a restart. It is not offered with `--relay-url`.
+- **The QR code follows the switch.** The image and the address under it are always the same code. A code scanned over Wi-Fi keeps pointing at the Wi-Fi address, so after switching, scan the one on the page now. A code from before a restart no longer works at all (see "If a connection fails").
+
+**Setting it up, once:**
+
+1. Make sure Tailscale is running on this computer and on the phone, signed in to the same tailnet.
+2. Publish the console on the tailnet: `tailscale serve --bg --https=4000 http://127.0.0.1:4000` (use your own port if you run with `--port`). Check it with `tailscale serve status`.
+3. Switch it on, any of three ways: the **Tailscale** button on the pairing card, **Settings, Remote access**, or `python3 scripts/dgctl.py remote on`. The page and `dgctl.py remote` show the address the code now gives, for example `veda-terminal.ermine-fiordland.ts.net:4000`.
+4. In the DG-LAB app, open **Socket control** and scan the new QR code.
+
+`dgctl.py remote` shows the state without changing it, and `remote off` goes back to the Wi-Fi address. Two keys in `config.json` belong to this (`remote` is normally set from the page, not by hand):
+
+```json
+{ "remote": true, "remoteUrl": "https://host.tailnet.ts.net:4000" }
+```
+
+`remoteUrl` is optional: it names the address outright and the console does not run `tailscale` at all. Use it only when the console cannot run `tailscale` (see above) or you want a different address.
 
 ## Logs
 
@@ -65,6 +92,8 @@ The program logs every connection and every refusal, to the terminal and to the 
 | `app client ... rejected: controller ... not found` | The QR code is from an earlier run. Each start, and each reconnect to the relay, makes a new pairing code. Scan the one on the page now. |
 | `websocket from ... at <path> (with a tid, so an app; ...)` followed by no `app attached` | It connected, but the app then went away. The app's own message is the useful part; note what it says. |
 | `404: ... asked for <path>` | Something asked for a page that does not exist. Harmless for a favicon, otherwise check the address. |
+| The pairing card says **No Tailscale Serve entry forwards to this console** (or the code stays on the Wi-Fi address after you chose Tailscale) | The console asked `tailscale serve status --json` and found nothing that forwards to its port, or could not run `tailscale`. Run the command the page shows (`tailscale serve --bg --https=4000 http://127.0.0.1:4000`), or put the address in `config.json` as `remoteUrl`. The check repeats every minute while the switch is on. |
+| The phone cannot connect after you chose Tailscale | Check the phone's Tailscale is on and in the same tailnet, open the page's own Serve address on the phone's browser (if that fails, it is Tailscale, not this program), and scan the code that is on the page now. |
 | The page shows a red **Lost the connection** bar | The page's own socket dropped. It reconnects by itself every few seconds. If the program is still running, the address you opened it at may not be one it listens on (it listens on the Wi-Fi address and `127.0.0.1` by default; add others with `--bind`). |
 
 The relay accepts an app on any path (`/v4`, `/v4/`, `/`, ...), because the V4 protocol allows any, and a path that does not match the program's own would otherwise be a silent 404.
@@ -82,7 +111,8 @@ The relay accepts an app on any path (`/v4`, `/v4/`, `/`, ...), because the V4 p
 
   Backoff outranks Cooldown, which outranks Defer. While a channel is held nothing raises it: not the sliders or `+` buttons, not an override, a phone button or a Pawprint rule, and a turn up of the wheel on the box is brought back down. Lowering still works. The Defer and Cooldown settings can be changed while one is running and apply at once; they are saved in `config.json` and with a saved session. A large **End early** button stays pinned to the bottom of the screen while anything is held (for a Backoff, after the first 10 s). The page and `dgctl.py` (`backoff`, `defer`, `cooldown`, `end-early`, `holds`) have these; the phone buttons and Pawprint rules cannot press them yet.
 - **Several boxes.** If the app shows more than one box (a Coyote 3.0 and a 2.0 have been seen together on one phone), each gets a card in the left column with its own name, battery and channel levels, and its own Stop. A switcher above the session shows one box at a time in the session tiles, scope, override and playlists, and the other boxes get a one-line status under the tiles. Stop and the session reach every box; override can go to the box shown or to all. Boxes are named Box 1, Box 2 and so on (rename them in Settings), and their names and playlists are kept when the program restarts: a box is found again by the ID the app gives it. A Coyote 2.0 takes a different frame format, so the program converts the waveforms for it (they have not been felt on a real 2.0). A box is **added** when it connects to the DG-LAB app, and can be **forgotten** from Settings once it is not connected (its name, ID and playlists go; a connected box would only come back, so it must be disconnected in the app first; keys such as `box-2` are never reused). A saved session that uses **more than one box cannot be loaded unless all of them are connected**: the page, `dgctl.py` and the server each say which box is missing and load nothing; a session that uses one box loads whatever else is connected, and one that uses a box you have forgotten cannot be loaded. Not yet: an "in use" switch, one playlist following another, a choice of what happens when a box drops (the others always carry on), phone buttons for any box but the first. Saved sessions hold every box. Design: `docs/RESEARCH.md` section 6.15, with mockups and a working prototype in `mockups/`.
-- **Settings.** Max intensity (default 200), theme.
+- **Settings.** Max intensity (default 200), theme, and Remote access (the same Wi-Fi | Tailscale choice as on the pairing card).
+- **Pair over Wi-Fi or Tailscale.** The pairing card has a **Wi-Fi | Tailscale** toggle; the QR code and the address under it follow it (see [Remote access over Tailscale](#remote-access-over-tailscale)).
 - **Phone buttons.** The DG-LAB app has ten buttons on its socket screen. Tapping one tells this program its number (0 to 9), and what each one does is up to you: stop everything, pause or resume, next or previous item, a small level step (at most 5), run a saved override preset, cancel overrides, start, pause or stop the session. Set them in **Settings, Phone buttons** (or with `dgctl.py button`); they are saved in `config.json`. Every tap is shown on the page and logged. Stop works without a box; the rest need one, and every level is still limited by the max intensity.
 - **App health.** The program pings the app every few seconds and the page shows how quickly it answers ("App answers in 24 ms"), or "App not responding for 9 s" if the phone has gone quiet (asleep, or off the Wi-Fi). It is information only: nothing is paused because of it.
 - **Box status.** The page shows the battery (or "not reported" when the app sends 0, which it does when it has not read it) and, beside each channel, what the box reports about its output circuit: Normal, Open circuit (an electrode is off or a lead is unplugged), Output fault, Blocked, or No output. It also shows each channel's limits from the app: a cap lower than the max intensity (with the comfort and absolute limits), muted, and overheated. The page keeps levels within that cap. It is information only; nothing is stopped because of it. It comes from the box, and a real box has been seen sending it.
@@ -96,7 +126,7 @@ This drives a device that delivers electric current to a body. Read this once.
 - **Stop is always on screen** (red, top right, also the `Esc` key). It clears both channels' queues on the box, sets both channels to 0 and cancels everything, except that a running Backoff keeps counting its minute, so nothing can raise the channels until it is over. If the page has lost its connection to the server it says so and does not pretend the command was sent.
 - **The server clamps every level** to 0 and the max intensity, and for each channel to the limit the app reports for it (`intensityMax`, from the app's comfort and absolute limits), whichever is lower. The page is never trusted. The box also has its own soft limit, which Bluetooth sets and V4 does not report; the lowest of them applies.
 - **Base levels are saved only in a session, and only when you load one.** Starting the program, connecting the box or loading a playlist never changes the output. When the box connects, its current level is adopted as the base, and a turn of the wheel on the box is adopted too, never fought. **Clear** in the session panel (or `dgctl.py session clear`) is the opposite of loading: it stops playback, empties every playlist on every box and unloads the session, but leaves the base levels and the length alone and deletes nothing saved (the page asks first if the content is not saved). A **saved session** keeps, for every channel of every connected box, the base level, the playlist and its play order, and the session length. **Loading it sets all of those**, so the box's level is steered to the saved one at once; it is held to each channel's limit (the max intensity, or the app's own limit if lower), and nothing plays until you start the session. The page asks first if a load would raise a level by more than 30 (as `dgctl.py` does with `--yes`), or throw away work that is not saved. A box that is not connected when you save has no level kept for it, and one that is not connected when you load gets its playlists but no level. Sessions saved before levels were kept load their playlists and length and leave the levels alone; the list marks them "No levels saved", loading one says so, and once you have set the levels, **Save changes and levels to …** in Saved sessions (or `dgctl.py session save <name>`) adds them.
-- **There is no password.** Anyone on your Wi-Fi who can reach the port can drive the box. That is a deliberate choice for a private home network; if the machine is reachable from elsewhere (a VPN, for example), think before adding that address to `bind`.
+- **There is no password.** Anyone on your Wi-Fi who can reach the port can drive the box. That is a deliberate choice for a private home network; if the machine is reachable from elsewhere (a VPN, for example), think before adding that address to `bind`. (Pairing through Tailscale does not change this: it only changes which address the pairing code gives.)
 - **The first time, go slowly.** The things only the box can answer are listed below. Try overrides at a small change first.
 
 ## Saved files
@@ -105,7 +135,7 @@ Everything lives in `~/.config/dg-lab-websocket/` (private to you, mode 0700, fi
 
 | Path | What |
 | --- | --- |
-| `config.json` | Settings, UI preferences, what the phone's buttons do, and the index of saved files (name and file slug) |
+| `config.json` | Settings, UI preferences (including the remote access switch, `remote`, and the optional `remoteUrl`), what the phone's buttons do, and the index of saved files (name and file slug) |
 | `playlists/*.json` | One saved playlist per file |
 | `sessions/*.json` | One saved session per file |
 | `overrides/*.json` | One override preset per file |
@@ -139,6 +169,7 @@ python3 scripts/dgctl.py status
 python3 scripts/dgctl.py level A 10
 python3 scripts/dgctl.py add A tide 1m && python3 scripts/dgctl.py play A
 python3 scripts/dgctl.py stop
+python3 scripts/dgctl.py remote on     # pairing code gives the Tailscale address (off: the Wi-Fi one)
 ```
 
 It refuses to send anything the box cannot act on, and a single command cannot raise a level by more than 30 without `--yes`. The manual is [scripts/README.md](scripts/README.md) (or `dgctl.py manual`).
@@ -165,6 +196,7 @@ scripts/service/uninstall.sh --purge           # ... and delete settings, sessio
 
 Things to know:
 
+- **Tailscale and the service.** The service finds the Tailscale address by running `tailscale`, which must be on its `PATH`. If it is not (the page says it could not run `tailscale`), set `remoteUrl` in `config.json` and `systemctl --user restart dg-lab-websocket`. The remote switch is saved, so it is as you left it after a restart; only a new scan is needed.
 - **One program per port.** If a console is already running on the port (a terminal running `cargo run`, say), the installer says so and leaves the service installed but not started; stop that one, then `systemctl --user start dg-lab-websocket`.
 - **It waits for the Wi-Fi.** The program reads the Wi-Fi address once, when it starts, and puts it in the pairing code. At login or boot the Wi-Fi may not be up yet, so the service first waits (up to 60 seconds, and not at all on a machine with no Wi-Fi) for a wireless interface to have an address, then starts regardless. `--no-wait` turns that off.
 - **Stopping it saves where you left off.** `systemctl stop` sends the program SIGTERM, which it now handles like Ctrl-C: the playlists and boxes are saved first. A crash is restarted after 5 seconds, and a start that keeps failing is given up on after five tries in two minutes instead of looping.
@@ -191,7 +223,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-271 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, Backoff, Defer and Cooldown, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
+295 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, Backoff, Defer and Cooldown, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 
@@ -207,6 +239,7 @@ These are the things the documents do not settle (see `docs/RESEARCH.md`, sectio
 | Path | What |
 | --- | --- |
 | `src/relay.rs` | The V4 relay |
+| `src/remote.rs` | Remote access: finding the Tailscale Serve address the pairing code gives (and `tests/remote.rs`, which tests it with the whole server running) |
 | `src/engine.rs` | Playlists, sessions, overrides, level steering, the schedule of pulses |
 | `src/hold.rs` | Backoff, Defer and Cooldown: their timing, settings and the climb back |
 | `src/buttons.rs` | What the app's ten buttons do |

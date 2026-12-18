@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod pulse2;
 pub mod qr;
 pub mod relay;
+pub mod remote;
 pub mod sim;
 pub mod store;
 pub mod wave;

@@ -113,8 +113,11 @@
       qr: 'mock/qr.svg',
       controllerId: '9f3a21c4',
       iface: 'wlp0s20f3',
-      ip: '192.168.1.133'
+      ip: '192.168.1.133',
+      via: 'wifi'
     },
+    // Remote access over Tailscale. Preview what the server says when no Tailscale Serve entry is found with ?mock&tailscale=missing
+    remote: { supported: true, on: false, active: false, host: null, page: null, note: null },
     // Preview the app's answers with ?mock&ping=slow or ?mock&ping=silent
     app: { clientId: 'c41e7b08', ping: previewPing() },
     buttons: config.buttons,
@@ -578,6 +581,19 @@
         state.playlists[ch].items.forEach(function (it) { it.level = clamp(it.level, -v, v); });
       });
       persistConfig();
+    },
+    setRemote: function (a) {
+      var missing = new URLSearchParams(location.search).get('tailscale') === 'missing';
+      var r = state.remote, p = state.pairing;
+      r.on = !!a.on;
+      r.active = r.on && !missing;
+      r.host = r.active ? 'veda-terminal.ermine-fiordland.ts.net:4000' : null;
+      r.page = r.active ? 'https://veda-terminal.ermine-fiordland.ts.net:4000/' : null;
+      r.note = r.on && missing ? 'No Tailscale Serve entry forwards to this console (port 4000). To add one, run: tailscale serve --bg --https=4000 http://127.0.0.1:4000' : null;
+      p.via = r.active ? 'tailscale' : 'wifi';
+      p.iface = r.active ? '' : 'wlp0s20f3';
+      p.ip = r.active ? r.host : '192.168.1.133';
+      p.url = (r.active ? 'wss://' : 'ws://') + p.ip + (r.active ? '' : ':4000') + '/v4?tid=' + p.controllerId;
     },
     setPrefs: function (a) {
       Object.keys(a).forEach(function (k) { if (k in state.prefs) state.prefs[k] = a[k]; });

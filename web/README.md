@@ -41,7 +41,7 @@ Keyboard: `Esc` stops all output, `Space` starts or pauses the session.
   - Session: `sessionStart`, `sessionPause`, `sessionStop`, `sessionLength {length}` (seconds, `0` = until stopped).
   - Saved library: `save {ch, name}`, `load {ch, name}`, `saveSession {name}`, `loadSession {name}`, `saveOverride {name, ...params}`, `deleteSaved {kind, name}`. `clearSession` empties every playlist and forgets the loaded session.
   - `override {ch, delta, dur, wf, every, times}`: `delta` is the signed amount added to (+) or removed from (-) the channel's level for `dur` seconds. `every` and `times` are `0` for a one-off; `times: 0` with `every > 0` repeats until cancelled.
-  - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200), `setPrefs {theme?, libDur?, ovForm?}` and `setButton {n, action}` (what one of the phone app's ten buttons does).
+  - Settings and preferences (saved in `config.json`): `setCeiling {value}` (the max intensity, 1 to 200), `setRemote {on}` (see [Remote access](#remote-access)), `setPrefs {theme?, libDur?, ovForm?}` and `setButton {n, action}` (what one of the phone app's ten buttons does).
   - `stopAll`: stops the session and playback, cancels overrides and sets both base levels to 0.
   - `holdPress`, `holdEnd`, `setHolds`: see [Backoff, Defer and Cooldown](#backoff-defer-and-cooldown).
 
@@ -80,6 +80,19 @@ State, in short:
 **While a channel is held** the server raises nothing on it: `intensity` or `bump` upwards and `override` are refused (a `notice` says why), and a turn up of the wheel on the box is brought back down. The page greys out the channel's `+` buttons and Send override to match. `stopAll` ends a Defer or Cooldown but not a Backoff. An item ending releases a Defer or Cooldown at once, and a Backoff once the channel has been off for 10 s.
 
 `js/mock-backend.js` behaves the same way, so the buttons can be tried with `?mock`. `scripts/dgctl.py` sends the same three commands from a terminal.
+
+## Remote access
+
+`setRemote {on}` makes the pairing code give the address the console is served at over Tailscale instead of the Wi-Fi one (see the main README). The page has it twice, as the Wi-Fi | Tailscale toggle on the pairing card and as a switch in Settings; both show the same state. The server finds that address itself and says what it found:
+
+- `remote`: `{supported, on, active, host, page, note}`. `supported` is false when the run cannot offer it (`--relay-url`), and the page hides the switch. `on` is the switch (saved in `config.json`). `active` is true once an address has been found; until then `note` says why not (no Serve entry, Tailscale not running...) and the pairing code stays on Wi-Fi. `host` is `host.tailnet.ts.net:4000` and `page` the page's address.
+- `pairing`: `{url, qr, controllerId, iface, ip, via}`. `via` is `'wifi'` or `'tailscale'`. For `'tailscale'`, `ip` is the host and `iface` is empty. `url` and the QR code always match.
+
+The page's pieces: `#pairVia` (two buttons, `data-via="wifi"` and `"tailscale"`, on the pairing card; the selected one has class `on` and `aria-pressed`) with the note `#pairViaNote` (shown when it is on but no address was found), the step text `#pairStep1`, and in Settings the switch `#setRemote` with `#setRemoteInfo` inside `#setRemoteSec` (hidden unless `supported`). Both controls send `setRemote`; if the send fails they put themselves back.
+
+**The QR image.** `pairing.qr` is `/api/qr.svg?tid=<controllerId>&v=<hash of the pairing url>`. The `v` value changes whenever the code does, so the browser fetches the new image instead of showing the old one from its cache; the server draws the QR from the code it is currently showing, whatever `tid` says. Anything that builds its own `pairing.qr` (a mock, a test) should do the same.
+
+The mock keeps the same shape; add `?tailscale=missing` to see the "no address" answer. Its QR is a fixed sample (`mock/qr.svg`), so it cannot show the cache problem; check that against a real server.
 
 ## Vendored libraries
 

@@ -1013,7 +1013,7 @@ fn the_state_has_the_shape_the_page_expects() {
         assert!(st.get(key).is_some(), "state.{key} is missing");
     }
     assert_eq!(st["pairing"]["url"], "ws://192.168.1.133:4000/v4?tid=9f3a21c4");
-    assert_eq!(st["pairing"]["qr"], "/api/qr.svg?tid=9f3a21c4");
+    assert!(st["pairing"]["qr"].as_str().unwrap().starts_with("/api/qr.svg?tid=9f3a21c4&v="), "{}", st["pairing"]["qr"]);
     assert_eq!(st["limits"], json!({ "ceiling": 200, "hardware": 200 }));
     let t = s.e.tick_json();
     assert_eq!(t["t"], "tick");
@@ -1944,4 +1944,103 @@ fn defer_offsets_from_the_level_the_box_is_really_at() {
     press_hold(&mut s, "defer");
     s.run(2000);
     assert_eq!(s.levels[0], 70);
+}
+
+// ---------- remote access over Tailscale ----------
+
+fn served() -> RemoteStatus {
+    RemoteStatus { route: Some(crate::remote::route_from_url("https://veda-terminal.ermine-fiordland.ts.net:4000").unwrap()), note: None }
+}
+
+/// A rig that can offer remote access, and the receiving end of the switch `remote.rs` would follow.
+fn remote_rig(on_at_start: bool) -> (Sim, watch::Receiver<bool>) {
+    let mut s = Sim::with(|c| c.remote = on_at_start);
+    let (want, follow) = watch::channel(false);
+    s.e.set_remote_link(want);
+    s.net(NetEvent::Hello("9f3a21c4".into()));
+    (s, follow)
+}
+
+#[test]
+fn remote_access_is_off_by_default_and_the_page_is_told_when_it_cannot_be_offered() {
+    let mut s = Sim::new();
+    s.net(NetEvent::Hello("9f3a21c4".into()));
+    let st = s.state();
+    assert_eq!((st["remote"]["supported"].as_bool(), st["remote"]["on"].as_bool(), st["remote"]["active"].as_bool()), (Some(false), Some(false), Some(false)));
+    assert_eq!(st["pairing"]["via"], "wifi");
+    s.ui("setRemote", json!({ "on": true }));
+    assert_eq!(s.state()["notice"]["text"], "Remote access is not offered in this run (it is not available when --relay-url is used).");
+    assert_eq!(s.state()["remote"]["on"], false, "nothing was switched on");
+    assert!(!s.dir.load_config().remote, "and nothing was saved");
+}
+
+#[test]
+fn the_pairing_code_gives_the_tailscale_address_only_while_there_is_one() {
+    let (mut s, follow) = remote_rig(false);
+    assert_eq!((s.state()["remote"]["supported"].as_bool(), s.state()["remote"]["on"].as_bool()), (Some(true), Some(false)));
+    assert!(!*follow.borrow());
+    let wifi_qr = s.state()["pairing"]["qr"].clone();
+
+    // switched on: the code does not change until the address has been found
+    s.ui("setRemote", json!({ "on": true }));
+    assert!(*follow.borrow(), "the switch remote.rs follows is on");
+    assert_eq!(s.state()["pairing"]["url"], "ws://192.168.1.133:4000/v4?tid=9f3a21c4");
+    assert_eq!((s.state()["remote"]["on"].as_bool(), s.state()["remote"]["active"].as_bool()), (Some(true), Some(false)));
+
+    s.e.handle(EngineMsg::Remote(served()), s.now);
+    let st = s.state();
+    assert_eq!(st["pairing"]["url"], "wss://veda-terminal.ermine-fiordland.ts.net:4000/v4?tid=9f3a21c4");
+    assert_eq!((st["pairing"]["via"].as_str(), st["pairing"]["ip"].as_str()), (Some("tailscale"), Some("veda-terminal.ermine-fiordland.ts.net:4000")));
+    // the page loads the QR image from this address, and a browser keeps an image it has already loaded for the same address, so
+    // the address has to change with what the code says, or the old code stays on screen
+    assert_ne!(st["pairing"]["qr"], wifi_qr, "the QR image address changes when the address in the code does");
+    assert!(st["pairing"]["qr"].as_str().unwrap().starts_with("/api/qr.svg?tid=9f3a21c4&v="));
+    assert_eq!((st["remote"]["active"].as_bool(), st["remote"]["page"].as_str()), (Some(true), Some("https://veda-terminal.ermine-fiordland.ts.net:4000/")));
+
+    // switched off: the Wi-Fi address is back at once, before remote.rs has said anything
+    s.ui("setRemote", json!({ "on": false }));
+    assert!(!*follow.borrow());
+    let st = s.state();
+    assert_eq!((st["pairing"]["url"].as_str(), st["pairing"]["via"].as_str()), (Some("ws://192.168.1.133:4000/v4?tid=9f3a21c4"), Some("wifi")));
+    assert_eq!((st["remote"]["on"].as_bool(), st["remote"]["host"].is_null()), (Some(false), true));
+    assert_eq!(st["pairing"]["qr"], wifi_qr, "and back to the first one, which a browser can show from what it already has");
+
+    // a late report from before the switch went off changes nothing
+    s.e.handle(EngineMsg::Remote(served()), s.now);
+    assert_eq!(s.state()["pairing"]["via"], "wifi");
+}
+
+#[test]
+fn the_switch_is_saved_and_follows_the_saved_setting_at_start() {
+    let (mut s, _follow) = remote_rig(false);
+    s.ui("setRemote", json!({ "on": true }));
+    assert!(s.dir.load_config().remote, "saved in config.json");
+    s.ui("setRemote", json!({ "on": false }));
+    assert!(!s.dir.load_config().remote);
+
+    // it was on when the program last ran: the switch starts on, so the address is looked for without anyone pressing anything
+    let (_s, follow) = remote_rig(true);
+    assert!(*follow.borrow());
+}
+
+#[test]
+fn when_there_is_no_address_the_page_is_told_why_once_and_the_code_stays_on_wifi() {
+    let (mut s, _follow) = remote_rig(false);
+    s.ui("setRemote", json!({ "on": true }));
+    let note = "No Tailscale Serve entry forwards to this console (port 4000).";
+    let none = || RemoteStatus { route: None, note: Some(note.into()) };
+    s.e.handle(EngineMsg::Remote(none()), s.now);
+    let st = s.state();
+    assert_eq!(st["notice"]["text"], format!("Remote access is on but not working. {note}"));
+    assert_eq!((st["remote"]["on"].as_bool(), st["remote"]["active"].as_bool(), st["remote"]["note"].as_str()), (Some(true), Some(false), Some(note)));
+    assert_eq!(st["pairing"]["via"], "wifi");
+
+    // the same answer again is not announced again
+    let seq = st["notice"]["seq"].clone();
+    s.e.handle(EngineMsg::Remote(none()), s.now);
+    assert_eq!(s.state()["notice"]["seq"], seq);
+
+    // and once it is switched off the note goes with it
+    s.ui("setRemote", json!({ "on": false }));
+    assert!(s.state()["remote"]["note"].is_null());
 }

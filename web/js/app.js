@@ -382,7 +382,32 @@
     $('#pairUrl').val(p.url);
     var port = '';
     try { port = new URL(p.url.replace(/^ws/, 'http')).port; } catch (e) {}
-    $('#pairNet').text(p.iface ? 'Wi-Fi ' + p.iface + ' at ' + p.ip + (port ? ', port ' + port : '') + '.' : 'Address ' + p.ip + (port ? ', port ' + port : '') + '.');
+    $('#pairNet').text(p.via === 'tailscale' ? 'Through Tailscale, at ' + p.ip + '.' : p.iface ? 'Wi-Fi ' + p.iface + ' at ' + p.ip + (port ? ', port ' + port : '') + '.' : 'Address ' + p.ip + (port ? ', port ' + port : '') + '.');
+    $('#pairStep1').text(p.via === 'tailscale' ? 'Put your phone on your Tailscale network: the Tailscale app on, signed in to the same account as this computer.' : 'Put your phone on the same Wi-Fi as this computer.');
+  }
+
+  /** The remote access switch in Settings: hidden when this run cannot offer it, and says what it is doing when it is on. */
+  function renderRemote() {
+    var r = state.remote || { supported: false };
+    $('#setRemoteSec').prop('hidden', !r.supported);
+    if (!r.supported) return;
+    $('#setRemote').prop('checked', r.on);
+    var info = !r.on ? 'Off. The pairing code gives the Wi-Fi address.' : r.active ? 'On. The pairing code gives ' + r.host + '. The page is at ' + r.page + ' on any device on your Tailscale network.' : (r.note || 'Looking for the Tailscale address.');
+    $('#setRemoteInfo').text(info).toggleClass('set-warn', r.on && !r.active && !!r.note);
+  }
+
+  /** The Wi-Fi | Tailscale choice on the pairing card: what the code and address give. Shows what was asked for, and says so when
+   *  Tailscale was asked for but there is no address yet (the code is still the Wi-Fi one then). */
+  function renderPairVia() {
+    var r = state.remote || { supported: false };
+    $('#pairViaBox').prop('hidden', !r.supported);
+    if (!r.supported) return;
+    $('#pairVia button').each(function () {
+      var on = ($(this).data('via') === 'tailscale') === !!r.on;
+      $(this).toggleClass('on', on).attr('aria-pressed', on ? 'true' : 'false');
+    });
+    var wait = r.on && !r.active;
+    $('#pairViaNote').prop('hidden', !wait).text(wait ? 'The code is still the Wi-Fi address. ' + (r.note || 'Looking for the Tailscale address.') : '');
   }
 
   // ---------- base level ----------
@@ -1296,6 +1321,14 @@
     $('#mockbar').on('click', '[data-mock-press]', function () { if (Backend.press) Backend.press(+$(this).data('mock-press')); });
     $('#btnSetMax').on('click', function () { sendThen('setCeiling', { value: setMax }, 'Max intensity saved: ' + setMax); });
     $('#setTheme').on('click', 'button', function () { setPrefs({ theme: $(this).data('theme') }); });
+    $('#pairVia').on('click', 'button', function () {
+      var on = $(this).data('via') === 'tailscale';
+      if (!send('setRemote', { on: on })) renderPairVia();
+    });
+    $('#setRemote').on('change', function () {
+      // the switch shows what the server says, so one that was not sent goes back
+      if (!send('setRemote', { on: this.checked })) renderRemote();
+    });
 
     // waveform library
     document.getElementById('library').addEventListener('shown.bs.offcanvas', function () { $('#libSearch').trigger('focus'); });
@@ -1383,6 +1416,7 @@
     update('boxbar', [state.boxes.map(function (b) { return [b.key, b.name, b.type, b.connected]; }), viewKey], renderBoxBar);
     update('boxset', state.boxes.map(function (b) { return [b.key, b.name, b.type, b.connected, b.ids]; }), renderBoxSettings);
     update('pair', state.pairing, renderPairing);
+    update('remote', state.remote, function () { renderRemote(); renderPairVia(); });
     update('out', [state.channels, state.limits, state.link, CHS.map(function (ch) { var o = state.overrides[ch], p = pl(ch); return [o && o.phase === 'active' ? o.delta : null, p.status, p.held, p.index]; })], renderOutput);
     CHS.forEach(function (ch) {
       var p = pl(ch);

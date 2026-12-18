@@ -26,6 +26,7 @@ use crate::{
     hold::{self, Hold, HoldKind, Side, Step},
     model::*,
     protocol,
+    remote::Route,
     store::{Library, SavedBox, SavedChannel, SavedOverride, SavedPlaylist, SavedSession, Workspace, save_workspace},
     wave,
 };
@@ -70,7 +71,18 @@ pub enum EngineMsg {
     /// A command from the web page, `{ "cmd": ..., "arg": {...} }`.
     Ui(Value),
     Net(NetEvent),
+    /// What came of switching remote access on or off (see `remote.rs`).
+    Remote(RemoteStatus),
     Shutdown,
+}
+
+/// Where remote access reaches the console from, as `remote.rs` last found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteStatus {
+    /// The address the app can be given, or None when there is none.
+    pub route: Option<Route>,
+    /// Why there is none, when it was asked for.
+    pub note: Option<String>,
 }
 
 /// What the web layer needs from the engine.
@@ -132,6 +144,8 @@ enum Command {
     HoldEnd {},
     SetHolds { dir: Option<Side>, amount: Option<u32>, dur: Option<u32>, cool: Option<u32> },
     SetCeiling { value: u32 },
+    /// Remote access over Tailscale on or off. Saved, and applies at once.
+    SetRemote { on: bool },
     /// Stops one box: its playlists and overrides, and its levels to 0. The others carry on.
     StopBox { #[serde(rename = "box")] bx: String },
     RenameBox { #[serde(rename = "box")] bx: String, name: String },
@@ -581,6 +595,9 @@ pub struct Engine {
     dir: ConfigDir,
     library: Library,
     pairing: Pairing,
+    /// The switch `remote.rs` follows. Set when this run can offer remote access (not with `--relay-url`).
+    remote_link: Option<watch::Sender<bool>>,
+    remote: RemoteStatus,
 
     controller_id: Option<String>,
     clients: Vec<Client>,
@@ -638,6 +655,8 @@ impl Engine {
             dir,
             library,
             pairing,
+            remote_link: None,
+            remote: RemoteStatus::default(),
             controller_id: None,
             clients: Vec::new(),
             boxes: vec![BoxInfo { key: "box-1".into(), name: "Box 1".into(), kind: Kind::Coyote3, active: None, ids: Vec::new() }],
@@ -707,6 +726,7 @@ impl Engine {
         match msg {
             EngineMsg::Ui(v) => self.command(v, now),
             EngineMsg::Net(ev) => self.net(ev, now),
+            EngineMsg::Remote(s) => self.on_remote(s),
             EngineMsg::Shutdown => {}
         }
         self.after(now);
@@ -715,6 +735,14 @@ impl Engine {
     pub fn tick(&mut self, now: Instant) {
         self.advance(now);
         self.after(now);
+    }
+
+    /// Offers remote access: from now on the switch is followed, and the pairing code gives the remote address while there is one.
+    /// The switch is brought into step with the saved setting.
+    pub fn set_remote_link(&mut self, want: watch::Sender<bool>) {
+        want.send_replace(self.cfg.remote);
+        self.remote_link = Some(want);
+        self.dirty = true;
     }
 
     /// Writes the workspace one last time.
@@ -1454,6 +1482,41 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// `remote.rs` says whether it is listening on the Tailscale address now.
+    fn on_remote(&mut self, s: RemoteStatus) {
+        if self.remote_link.is_none() {
+            return;
+        }
+        if self.cfg.remote
+            && let Some(note) = &s.note
+            && self.remote.note != s.note
+        {
+            self.tell(format!("Remote access is on but not working. {note}"));
+        }
+        self.remote = s;
+        self.dirty = true;
+    }
+
+    /// What the app is told to connect to: the remote address while remote access is on and there is one, else the Wi-Fi one.
+    /// Returns the address without the pairing id, the interface and address to show, and which of the two it is.
+    fn pairing_route(&self) -> (String, String, String, &'static str) {
+        match (&self.remote_link, self.cfg.remote, &self.remote.route) {
+            (Some(_), true, Some(r)) => (r.ws_base.clone(), String::new(), r.host.clone(), "tailscale"),
+            _ => (self.pairing.ws_base.clone(), self.pairing.iface.clone(), self.pairing.ip.clone(), "wifi"),
+        }
+    }
+
+    fn remote_json(&self) -> Value {
+        let supported = self.remote_link.is_some();
+        let on = supported && self.cfg.remote;
+        let route = self.remote.route.as_ref().filter(|_| on);
+        json!({
+            "supported": supported, "on": on, "active": route.is_some(),
+            "host": route.map(|r| r.host.as_str()), "page": route.map(|r| r.page.as_str()),
+            "note": self.remote.note.as_ref().filter(|_| on),
+        })
+    }
+
     fn net(&mut self, ev: NetEvent, now: Instant) {
         match ev {
             NetEvent::Hello(id) => {
@@ -1982,6 +2045,21 @@ impl Engine {
                 }
             }
             Command::SetCeiling { value } => self.set_ceiling(value),
+            Command::SetRemote { on } => {
+                if self.remote_link.is_none() {
+                    self.tell("Remote access is not offered in this run (it is not available when --relay-url is used).".into());
+                } else {
+                    self.cfg.remote = on;
+                    if !on {
+                        self.remote = RemoteStatus::default();
+                    }
+                    info!("remote access {}", if on { "switched on" } else { "switched off" });
+                    self.persist_config();
+                    if let Some(l) = &self.remote_link {
+                        l.send_replace(on);
+                    }
+                }
+            }
             Command::SetPrefs { theme, lib_dur, ov_form } => {
                 if let Some(t) = theme.filter(|t| matches!(t.as_str(), "system" | "light" | "dark")) {
                     self.cfg.prefs.theme = t;
@@ -2367,6 +2445,7 @@ impl Engine {
     fn persist_config(&mut self) {
         self.saved.prefs = self.cfg.prefs.clone();
         self.saved.holds = self.cfg.holds;
+        self.saved.remote = self.cfg.remote;
         self.saved.buttons = self.cfg.buttons.clone();
         self.saved.library = self.library.index();
         if let Err(e) = self.dir.save_config(&self.saved) {
@@ -2509,7 +2588,16 @@ impl Engine {
 
     pub fn state_json(&self) -> Value {
         let tid = self.controller_id.clone().unwrap_or_default();
-        let url = if tid.is_empty() { String::new() } else { format!("{}?tid={}", self.pairing.ws_base, tid) };
+        let (base, iface, ip, via) = self.pairing_route();
+        let url = if tid.is_empty() { String::new() } else { format!("{base}?tid={tid}") };
+        // The page loads the QR image from this address, and a browser keeps an image it has loaded for an address it has seen, so the
+        // address has to change whenever the code does: it carries a short hash of what the code says.
+        let qr = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            url.hash(&mut h);
+            format!("/api/qr.svg?tid={tid}&v={:08x}", h.finish() as u32)
+        };
         // the top-level device, channels, playlists and overrides are the first box's, which is all a page that knows
         // of one box needs; `boxes` has them for every box
         json!({
@@ -2517,7 +2605,8 @@ impl Engine {
             "state": {
                 "link": self.link(),
                 "clockRate": 1,
-                "pairing": { "url": url, "qr": format!("/api/qr.svg?tid={tid}"), "controllerId": tid, "iface": self.pairing.iface, "ip": self.pairing.ip },
+                "pairing": { "url": url, "qr": qr, "controllerId": tid, "iface": iface, "ip": ip, "via": via },
+                "remote": self.remote_json(),
                 "app": { "clientId": self.clients.first().map_or("", |c| c.id.as_str()), "ping": self.ping_json() },
                 "buttons": self.cfg.buttons,
                 "notice": self.notice.as_ref().map(|n| json!({ "seq": n.seq, "text": n.text })),

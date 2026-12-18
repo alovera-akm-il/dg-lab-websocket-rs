@@ -83,9 +83,16 @@
     <!-- Shown until an app has attached (or when "Show pairing code" is pressed). -->
     <section class="rail-sec" id="pairing" aria-labelledby="pairingTitle">
       <h2 id="pairingTitle">Pair the DG-LAB app</h2>
+      <div class="pair-via" id="pairViaBox" hidden>
+        <div class="seg" id="pairVia" role="group" aria-label="Address the app connects to">
+          <button type="button" data-via="wifi" aria-pressed="true">Wi-Fi</button>
+          <button type="button" data-via="tailscale" aria-pressed="false">Tailscale</button>
+        </div>
+        <p class="fine set-warn" id="pairViaNote" hidden></p>
+      </div>
       <div class="qr-tile"><img id="qrImg" alt="QR code that connects the DG-LAB app to this computer" width="240" height="240"></div>
       <ol class="steps">
-        <li>Put your phone on the same Wi-Fi as this computer.</li>
+        <li id="pairStep1">Put your phone on the same Wi-Fi as this computer.</li>
         <li>In the DG-LAB app, open Socket control.</li>
         <li>Scan this code.</li>
       </ol>
@@ -429,6 +436,15 @@
           </div>
           <p class="fine set-warn" id="setMaxWarn"></p>
           <button type="button" class="btn btn-ink" id="btnSetMax" disabled>Save max intensity</button>
+        </section>
+        <section class="set-sec" id="setRemoteSec" aria-labelledby="setRemoteTitle" hidden>
+          <h3 id="setRemoteTitle">Remote access</h3>
+          <p class="fine">Pair the DG-LAB app over Tailscale, so it can reach this console from outside your home. While this is on, the pairing code and address give the address Tailscale Serve puts this console at (found by asking <code>tailscale serve</code>, or set as <code>remoteUrl</code> in config.json) instead of the Wi-Fi one. This only changes the pairing code: it does not open anything, and does not disconnect an app that is already paired. Setting up the Serve entry is done with Tailscale, not here.</p>
+          <div class="form-check form-switch mb-1">
+            <input class="form-check-input" type="checkbox" role="switch" id="setRemote">
+            <label class="form-check-label" for="setRemote">Remote access over Tailscale</label>
+          </div>
+          <p class="fine" id="setRemoteInfo" aria-live="polite"></p>
         </section>
         <section class="set-sec" aria-labelledby="setThemeTitle">
           <h3 id="setThemeTitle">Appearance</h3>

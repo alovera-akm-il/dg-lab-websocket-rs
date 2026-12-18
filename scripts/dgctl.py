@@ -1431,6 +1431,32 @@ def cmd_theme(con, args):
     return EXIT_OK if r.ok else EXIT_FAILED
 
 
+def remote_lines(r):
+    """What the server says about remote access, as lines to print."""
+    if not r.get("on"):
+        return ["Remote access is off: the pairing code gives the Wi-Fi address."]
+    if r.get("active"):
+        return ["Remote access is on: the pairing code gives %s." % r["host"], "The page is at %s on any device on your Tailscale network." % r["page"]]
+    return ["Remote access is on, but there is no address yet: %s" % (r.get("note") or "still looking for it.")]
+
+
+def cmd_remote(con, args):
+    r = con.state.get("remote") or {}
+    if not r.get("supported"):
+        raise Refused("this server does not offer remote access (it was started with --relay-url, or it is an older version).")
+    if args.mode is None:
+        print("\n".join(remote_lines(r)))
+        return EXIT_OK
+    on = args.mode == "on"
+    res = Result()
+    res.done(con, "setRemote", {"on": on}, lambda s: s["remote"]["on"] == on, "Remote access switched %s." % args.mode)
+    if on and res.ok:
+        # the address is looked for after the switch goes on, so wait for what it found
+        con.wait_for(lambda s: s["remote"]["active"] or s["remote"]["note"], timeout=10)
+    print("\n".join(remote_lines(con.state["remote"])))
+    return EXIT_OK if res.ok and (not on or con.state["remote"]["active"]) else EXIT_FAILED
+
+
 def cmd_prefs(con, args):
     arg = {}
     if args.theme:
@@ -2239,6 +2265,8 @@ def build_parser():
     sp.add_argument("value", nargs="?", type=int)
     sp = add("theme", cmd_theme, "set the page's theme")
     sp.add_argument("theme", choices=["system", "light", "dark"])
+    sp = add("remote", cmd_remote, "show, or switch on or off, remote access: the pairing code gives the Tailscale address instead of the Wi-Fi one")
+    sp.add_argument("mode", nargs="?", choices=["on", "off"])
     sp = add("prefs", cmd_prefs, "show or set the page preferences (theme, default item length)")
     sp.add_argument("--theme", choices=["system", "light", "dark"])
     sp.add_argument("--lib-dur", help="default duration for new items, for example 45s")

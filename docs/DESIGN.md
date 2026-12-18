@@ -40,7 +40,7 @@ A personal tool, used at home on the local Wi-Fi, to drive a DG-LAB Coyote 3.0 t
 
 Desktop (two columns, rail 320 to 380 px):
 
-- **Rail:** device (name, battery, show pairing code), or pairing (QR, steps, address, "waiting for the app") until an app attaches; then **base level** per channel.
+- **Rail:** device (name, battery, show pairing code), or pairing (a **Wi-Fi | Tailscale** toggle, QR, steps, address, "waiting for the app") until an app attaches; then **base level** per channel. The toggle is a two-button segmented control; when Tailscale is chosen but no address was found, a one-line note says why and the code stays on Wi-Fi.
 - **Workspace, top to bottom:** **Session** (name, length, saved sessions, one now-playing block per channel, the scope, start/pause/stop and a progress clock), **Override**, then **Channel A playlist** and **Channel B playlist**.
 
 Phone (single column): session, base level, override, playlists, then device or pairing. While pairing is the job it comes first. Rows stack into three lines (name, strip, steppers) on phones and in the narrow two-column range (992 to 1279 px).
@@ -78,6 +78,10 @@ Shows 2 s of past and 8 s of future for both channels, scrolling past a fixed pl
 ## Copy
 
 Plain words, active voice, sentence case. A control says what it does and keeps its name through the flow ("Start session", then "Pause session"). Errors and empty states say what to do next. Examples: "Your playlist is empty", "Replace the channel A playlist?", "The session clock is paused while an override runs."
+
+## Remote access
+
+One setting, two controls (the pairing card and Settings), one rule: it changes only which address the pairing code and QR give, never what the console listens on. It is off by default and kept in `config.json`. The page and the QR always show the same code, and a failure is said once, in plain words with the command that fixes it, not repeated. See `RESEARCH.md`, 6.17.
 
 ## Things the page stores
 

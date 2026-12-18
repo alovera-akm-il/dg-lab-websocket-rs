@@ -379,6 +379,10 @@ input.level:disabled { cursor: not-allowed; }
 .seg button.on { color: var(--paper); background: var(--ink); }
 .seg button.on[data-ch="A"] { background: var(--chA); color: var(--on-chA); }
 .seg button.on[data-ch="B"] { background: var(--chB); color: var(--on-chB); }
+.pair-via { margin-bottom: 12px; }
+.pair-via .seg { display: flex; }
+.pair-via .seg button { flex: 1; }
+.pair-via .fine { margin: 6px 0 0; }
 
 @media (max-width: 767.98px) {
   .sess-head { padding: 16px 18px 14px; }

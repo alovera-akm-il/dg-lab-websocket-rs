@@ -37,6 +37,7 @@ def make_state(link="ready"):
         "link": link, "device": {"name": "Coyote 3.0", "slotId": "slot-0", "battery": 80},
         "app": {"clientId": "x", "ping": {"ms": 24, "avg": 28, "max": 61, "silent": None}},
         "buttons": [None] * 10, "phone": {"press": None},
+        "remote": {"supported": True, "on": False, "active": False, "host": None, "page": None, "note": None},
         "limits": {"ceiling": 200, "hardware": 200}, "prefs": {"theme": "system", "libDur": 30, "ovForm": {}},
         "channels": {c: {"base": 0, "level": 0, "target": 0, "circuit": None, "cap": 200, "limit": None, "hold": None, "atBase": False, "deferTo": 0} for c in "AB"},
         "holdSettings": {"dir": "below", "amount": 20, "dur": 60, "cool": 90},
@@ -334,6 +335,14 @@ class FakeConsole:
             self.state["buttons"][arg["n"]] = arg["action"]
         elif cmd == "setCeiling":
             self.state["limits"]["ceiling"] = arg["value"]
+        elif cmd == "setRemote":
+            r = self.state["remote"]
+            found = getattr(self, "serve_entry", True)
+            r["on"] = arg["on"]
+            r["active"] = arg["on"] and found
+            r["host"] = "veda-terminal.ermine-fiordland.ts.net:4000" if r["active"] else None
+            r["page"] = "https://veda-terminal.ermine-fiordland.ts.net:4000/" if r["active"] else None
+            r["note"] = "No Tailscale Serve entry forwards to this console (port 4000)." if arg["on"] and not found else None
         elif cmd == "override":
             for c in ("AB" if arg["ch"] == "AB" else arg["ch"]):
                 s["overrides"][c] = {"wf": arg["wf"], "delta": arg["delta"], "dur": arg["dur"], "every": arg["every"], "times": arg["times"], "runIndex": 0, "phase": "active", "elapsed": 0, "nextIn": 0}
@@ -528,6 +537,30 @@ class Commands(unittest.TestCase):
         self.assertEqual(run(["max", "120"], self.c)[0], 0)
         self.assertEqual(run(["max", "250"], self.c)[0], dgctl.EXIT_USAGE)
 
+    def test_remote_shows_switches_on_and_off(self):
+        code, out, _ = run(["remote"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Remote access is off", out)
+        code, out, _ = run(["remote", "on"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("pairing code gives veda-terminal.ermine-fiordland.ts.net:4000", out)
+        self.assertEqual(self.sent()[-1], {"cmd": "setRemote", "arg": {"on": True}})
+        code, out, _ = run(["remote", "off"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("Wi-Fi address", out)
+
+    def test_remote_on_with_no_address_says_why_and_fails(self):
+        self.c.serve_entry = False
+        code, out, _ = run(["remote", "on"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("No Tailscale Serve entry", out)
+
+    def test_remote_is_refused_when_the_server_does_not_offer_it(self):
+        self.c.state["remote"]["supported"] = False
+        code, _, err = run(["remote", "on"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertEqual(self.sent(), [])
+
     def test_load_unknown_name_lists_what_exists(self):
         self.c.state["saved"]["playlists"] = [{"name": "Evening", "mode": "loop", "items": []}]
         code, _, err = run(["load", "A", "nope"], self.c)
@@ -623,7 +656,7 @@ class Coverage(unittest.TestCase):
     PAGE_COMMANDS = {
         "play", "pause", "halt", "next", "prev", "jump", "mode", "add", "remove", "move", "update", "clear", "save", "load",
         "saveSession", "loadSession", "saveOverride", "deleteSaved", "sessionStart", "sessionPause", "sessionStop",
-        "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setPrefs", "setButton",
+        "sessionLength", "override", "cancelOverride", "intensity", "bump", "stopAll", "setCeiling", "setRemote", "setPrefs", "setButton",
         "pawScan", "pawPair", "pawConnect", "pawDisconnect", "pawForget", "pawRename", "pawAuto", "pawIdentify", "pawArm", "pawCap", "pawLoss",
         "pawRuleSave", "pawRuleDelete", "pawRuleToggle", "pawRuleTry", "holdPress", "holdEnd", "setHolds",
     }

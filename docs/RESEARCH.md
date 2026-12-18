@@ -71,7 +71,7 @@ https://dungeon-lab.cn/s/?v=1&action=socket&url=<urlencode(ws://<wifi-ip>:4000/v
 - The query parameter is `tid`, not `targetId`.
 - The app accepts `ws://` (the vendor QA says "both ws and wss are valid"). The README also uses `ws://127.0.0.1:9998` for local development.
 - `wss://` is only needed for public deployments or HTTPS pages. Our own UI is plain HTTP, so there is no mixed-content problem.
-- The URL host must be the **Wi-Fi interface IP**, not `localhost` and not Tailscale.
+- The URL host is the **Wi-Fi interface IP** by default, not `localhost`. The Tailscale Serve address can be given instead, on purpose (6.17).
   - This machine has `wlp0s20f3` at `192.168.1.133/24`, plus `lo` and `tailscale0` (`100.65.26.72`).
   - Detect the interface from `/sys/class/net/*/wireless`, with the `wl*` name prefix as fallback.
   - Allow a `--public-host` override.
@@ -552,14 +552,30 @@ Mockups: `mockups/pawprint-console.html` (the whole flow on its own page) and `m
 
 **Still to check on a real Pawprint before relying on it:** that a saved Pawprint is found by itself shortly after power-on (every find so far followed the person holding the button); what the angle values are in physical units; what happens to the connection when the DG-LAB app takes the Pawprint back; how long a connection lasts; and that BlueZ gives the same behaviour for two Pawprints at once.
 
+### 6.17 Remote pairing over Tailscale (built)
+
+**Goal.** Pair the DG-LAB app from outside the home by making the pairing code (and so the QR) give the Tailscale address instead of the Wi-Fi one, with a toggle.
+
+**The tried and dropped design.** A second listener on the Tailscale address. It cannot work on this machine: `tailscale serve` already publishes the console at `https://<host>.<tailnet>.ts.net:4000/` and `tailscaled` itself holds `<tailscale ip>:4000`, so the console cannot bind it, and it would have opened a new way in. It was backed out.
+
+**The built design** (`src/remote.rs`, the engine, `web/`). The switch only changes which address the pairing code gives. The console asks Tailscale where it is already published: `tailscale serve status --json`, taking the `Web` entry whose `/` handler proxies to `127.0.0.1`, `localhost` or `[::1]` on the console's own port (an entry on the same port wins), and reading the `TCP` map to choose `wss`/`https` (HTTPS) or `ws`/`http`. `Foreground` sessions are read too. With `remoteUrl` in `config.json` it uses that and runs nothing. Resolver timeout 4 s; checked again after 10 s while it fails and every 60 s while it works. The pairing code is `wss://<host>:<port>/v4?tid=...` (the relay accepts the app on any path, and the app takes `wss://`).
+
+**What it does not do.** No new listener, nothing newly exposed, and an app that is already paired is not disconnected. Not offered with `--relay-url`. When no entry is found the code stays on Wi-Fi, the page says why and shows `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, said once per change rather than every check.
+
+**Two bugs found by using it, and their tests.**
+1. *The QR kept showing the Wi-Fi code.* The image address was `/api/qr.svg?tid=...` in both modes, so the browser reused its cached image though the server drew the right one. The address now ends `&v=<hash of the url>`. Test: the engine's pairing address differs between the two modes and returns to the original.
+2. *Switching off and on again quickly left the code on Wi-Fi.* The lookup remembered what it had last told the engine and kept quiet when the answer was the same, but the engine had forgotten its route when the switch went off. The remembered answer is now cleared whenever the switch changes. Tests: a unit test in `remote.rs` on a current-thread runtime (two sends the lookup sees as one change), and a whole-server test in `tests/remote.rs`.
+
+**Checked live (2026-12-18).** The real `tailscale serve status --json` gave `wss://veda-terminal.ermine-fiordland.ts.net:4000/v4` for port 4000 and a clear "no entry" answer for another port. Through the Tailscale URL the page loads (200) and the QR image differs between modes and comes back. In Chrome the toggle changed address and image each time, including three quick clicks. **Not yet checked on a real phone:** whether the app accepts the `wss://` address through Serve.
+
 ## 7. Open questions
 
 Resolved:
 
 1. ~~License for the waveform data~~: personal use only (section 5).
 2. ~~Default intensity ceiling~~: 200, saved in `config.json` and changed from the web page (6.5, 6.10).
-3. ~~UI access control~~: none. Open on the home Wi-Fi; outside access needs a VPN to the machine (6.5).
-4. ~~Binding~~: the Wi-Fi address and loopback by default; extra addresses (such as Tailscale) go in `bind` on purpose (6.5).
+3. ~~UI access control~~: none. Open on the home Wi-Fi; outside access needs a VPN to the machine (6.5), and the pairing code can give the Tailscale address (6.17).
+4. ~~Binding~~: the Wi-Fi address and loopback by default; extra addresses (such as Tailscale) go in `bind` on purpose (6.5). Pairing through Tailscale needs no `bind`: it uses the Serve address (6.17).
 5. ~~Per-item intensity~~: items carry a level relative to the channel's base level (6.9).
 6. ~~Other devices~~: Coyote 3.0 only for now. Reopened: several boxes and the 2.0 are worked out in 6.15, the Pawprint in 6.14.
 7. ~~Highest supported number~~: 200 per channel, with the box's own soft limit on top, and no documented pulse-queue limit (4.3, point 7).
@@ -575,9 +591,10 @@ Still open (needs the box):
 14. **A 2.0 over V4.** Seen: it announces as `COYOTE_020`, named `COYOTE`, without the circuit status properties, and slot IDs repeated across two sessions. Not yet seen: whether it takes `ver: 2` frames and plays them (6.15), and whether IDs stay the same over weeks and a phone change.
 15. **Waveforms converted for a 2.0.** Whether the converted V3 waveforms feel right on a 2.0, and which X (pulses per burst) to use (6.15).
 16. **Pawprint.** Whether the app tells a controller about a paired Pawprint (route A), and whether one Pawprint can be shared between the app and this program (6.14).
+17. **Pairing over Tailscale on a real phone.** Whether the DG-LAB app connects to the `wss://` Serve address (6.17).
 
 ## 8. State of this repo
 
-Implemented: the relay, the engine, the controller connection, the web layer, persistence, the simulated app, and the page, with 89 passing tests and zero compiler or clippy warnings. The release binary (about 7 MB) serves the page from its embedded copy. See `README.md` for how to run it.
+Implemented: the relay, the engine, the controller connection, the web layer, persistence, the simulated app, and the page, with 295 passing Rust tests (and 101 for `dgctl.py`) and no compiler warnings. The release binary (about 7 MB) serves the page from its embedded copy. See `README.md` for how to run it.
 
 Not done, and needing the box: the three checks listed in section 7 (items 8 and 12) and in the README. Everything else in section 7 is decided.

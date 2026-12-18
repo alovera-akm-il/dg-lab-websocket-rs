@@ -113,6 +113,11 @@ pub struct Config {
     pub override_mode: OverrideMode,
     pub relay_url: Option<String>,
     pub public_host: Option<String>,
+    /// Remote access over Tailscale: while on, the pairing code gives the address the console is served at over Tailscale instead
+    /// of the Wi-Fi one. Off unless switched on in Settings.
+    pub remote: bool,
+    /// That address (`https://host.tailnet.ts.net:4000`), if the console is not to find it itself by asking `tailscale serve`.
+    pub remote_url: Option<String>,
     pub prefs: Prefs,
     /// The Defer and Cooldown settings (see `hold.rs`).
     pub holds: HoldSettings,
@@ -134,6 +139,8 @@ impl Default for Config {
             override_mode: OverrideMode::Temp,
             relay_url: None,
             public_host: None,
+            remote: false,
+            remote_url: None,
             prefs: Prefs::default(),
             holds: HoldSettings::default(),
             buttons: buttons::none(),
@@ -280,6 +287,7 @@ mod tests {
         let c = Config::default();
         assert_eq!((c.port, c.max_intensity, c.override_mode), (4000, 200, OverrideMode::Temp));
         assert_eq!(c.bind, vec!["wifi", "127.0.0.1"]);
+        assert!(!c.remote, "remote access is off until it is switched on");
         assert_eq!(c.prefs.theme, "system");
         assert_eq!((c.log.max_total_mb, c.log.max_file_mb), (500, 20));
         assert_eq!(c.log.max_total_bytes(), 500_000_000, "500 MB means 500,000,000 bytes or fewer, never more");

@@ -44,6 +44,7 @@ dgctl.py stop                         # EMERGENCY STOP
 dgctl.py --detect                     # which devices are connected (exits 1 if none)
 dgctl.py boxes                        # with more than one box: which are there (then use --box, see Several boxes)
 dgctl.py paw                          # the Pawprints (wireless buttons): which are connected, and whether their rules are on
+dgctl.py remote on                    # pairing code gives the Tailscale address (remote off: the Wi-Fi one; remote: show which)
 ```
 
 Add an alias or put the folder on your `PATH` if you like: `alias dgctl='python3 ~/dg-lab-websocket-rs/scripts/dgctl.py'`. The examples below assume `dgctl.py` is runnable (`chmod +x` is already done, so `./scripts/dgctl.py status` works too).
@@ -263,6 +264,7 @@ Everything except stop needs the box, and the phone's tap says so if there is no
 | Command | What it does |
 | --- | --- |
 | `theme system\|light\|dark` | The page's theme (saved, and shared by every device that opens the page). |
+| `remote [on\|off]` | Show, or switch, remote access: the pairing code gives the Tailscale Serve address instead of the Wi-Fi one. With no argument it shows the state and the address in use. `on` waits up to 10 s for the address to be found and prints it and the page's address; if it cannot be found it prints why (no Serve entry, `tailscale` could not be run) and exits 1, leaving the code on the Wi-Fi address. `off` goes back to Wi-Fi. Both are saved. It is refused (exit 1) on a server that does not offer it (`--relay-url`, or one older than this). Example: `dgctl.py remote on && dgctl.py remote`. Setting up Tailscale Serve is in the main README. |
 | `prefs [--theme T] [--lib-dur D]` | Show them, or set the theme and the default length for new items. |
 
 ### Anything else
@@ -451,6 +453,7 @@ Each action in the page and the command that does it:
 | What the Pawprints did (the log), the rules in words | `paw log`, `paw rules` |
 | Max intensity | `max` |
 | Theme, default item length | `theme`, `prefs` |
+| Pairing card Wi-Fi \| Tailscale toggle, Settings, Remote access | `remote [on\|off]` |
 | See the state | `status`, `watch`, `playlist`, `saved` |
 | See which devices are connected | `detect`, `--detect` |
 
@@ -500,6 +503,8 @@ Notes for scripts:
 | `Cannot reach the server at ...` | The server is not running, or the address or port is different. Use `--url` or `DGLAB_URL`. |
 | `... needs the box, and no app is connected. Nothing was sent.` | The phone's app has not paired. Scan the QR code on the page. |
 | `... the app is connected but the box is not.` | The app is paired but the box is not connected to the app over Bluetooth. |
+| `Remote access is on, but there is no address yet: No Tailscale Serve entry forwards to this console ...` (exit 1) | `tailscale serve status` shows no entry forwarding to the console's port. Run the command in the message (`tailscale serve --bg --https=<port> http://127.0.0.1:<port>`), or set `remoteUrl` in `config.json`. The code stays on the Wi-Fi address meanwhile. |
+| `this server does not offer remote access (it was started with --relay-url, or it is an older version).` | The console was started with `--relay-url`, or is older than this. Update it: run `scripts/service/install.sh` again. |
 | `this server does not report Pawprints` | The server is older than the Pawprint support. Update it. |
 | `paw scan` finds nothing | The Pawprint is not advertising: hold its button until the three lights alternate white and blue, keep it near the computer, and disconnect it in the DG-LAB app first (a Pawprint talks to one program at a time). |
 | `paw connect` keeps trying | It has to be switched on and in range. A link that drops often is usually a weak signal: `paw list` shows the signal and any missed readings. |

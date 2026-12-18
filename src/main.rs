@@ -19,10 +19,14 @@ use dg_lab_websocket_rs::{
     logging::RotatingLog,
     net,
     relay::{Relay, RelayConfig},
+    remote,
     store::{Library, load_workspace},
     web::{self, AppState},
 };
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, watch},
+};
 use tracing::{info, warn};
 use tracing_subscriber::{EnvFilter, Registry, fmt, prelude::*, reload};
 
@@ -199,7 +203,14 @@ async fn main() -> Result<()> {
 
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let pairing = Pairing { ws_base: app_base, iface: wifi.as_ref().map(|w| w.iface.clone()).unwrap_or_default(), ip: host.clone().unwrap_or_default() };
-    let (engine_state, handle, engine_rx) = Engine::new(cfg.clone(), saved, dir.clone(), library, &workspace, pairing, out_tx, Instant::now());
+    let (mut engine_state, handle, engine_rx) = Engine::new(cfg.clone(), saved, dir.clone(), library, &workspace, pairing, out_tx, Instant::now());
+    // remote access over Tailscale follows a switch the engine owns; another relay (--relay-url) is somewhere else, so the address
+    // it would give is not ours to speak for
+    let remote_switch = cfg.relay_url.is_none().then(|| {
+        let (want, follow) = watch::channel(cfg.remote);
+        engine_state.set_remote_link(want);
+        follow
+    });
     let engine_task = engine::spawn(engine_state, engine_rx);
     tokio::spawn(controller::run(controller_url, handle.tx.clone(), out_rx));
 
@@ -223,6 +234,9 @@ async fn main() -> Result<()> {
     let paw = paw_backend.map(|b| manager::spawn(dir.clone(), b, Timing::default(), Some(manager::Console { tx: handle.tx.clone(), state: handle.latest.clone() })));
 
     let app = web::router(AppState { relay, engine: handle.clone(), paw: paw.clone() });
+    if let Some(follow) = remote_switch {
+        remote::spawn(follow, handle.tx.clone(), remote::tailscale_resolver(cfg.port, cfg.remote_url.clone()), remote::Timing::default());
+    }
     let page_host = host.clone().unwrap_or_else(|| "localhost".into());
     for (addr, listener) in listeners {
         info!("listening on http://{addr}/");
