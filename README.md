@@ -172,7 +172,7 @@ python3 scripts/dgctl.py stop
 python3 scripts/dgctl.py remote on     # pairing code gives the Tailscale address (off: the Wi-Fi one)
 ```
 
-It refuses to send anything the box cannot act on, and a single command cannot raise a level by more than 30 without `--yes`. The manual is [scripts/README.md](scripts/README.md) (or `dgctl.py manual`).
+It refuses to send anything the box cannot act on, and a single command cannot raise a level by more than 30 without `--yes`. After `level` it keeps watching the channel for a few seconds, and lowers it back (exit code 1) if it climbs above what you asked for. The manual is [scripts/README.md](scripts/README.md) (or `dgctl.py manual`).
 
 ## Running it as a service
 
@@ -223,7 +223,7 @@ Use the pairing address shown under the QR code on the page. The design preview,
 cargo test
 ```
 
-295 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, Backoff, Defer and Cooldown, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
+296 tests: the playback schedule (frame by frame, no gaps or overlaps), level steering and its safety rules, overrides in both modes, Backoff, Defer and Cooldown, sessions, persistence, the relay's protocol behaviour, and the whole server running in one process against the simulated app, including a 3.0 and a 2.0 at once. See `docs/RESEARCH.md` section 6.11.
 
 ## Not yet verified on a real box
 

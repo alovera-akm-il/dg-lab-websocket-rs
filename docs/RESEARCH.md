@@ -276,7 +276,7 @@ Everything the app remembers lives in one directory: **`~/.config/dg-lab-websock
 
 **Level steering** (the part with safety consequences):
 
-- One step at a time. After a level step, nothing more is sent until the box's reported level has changed, or the app has answered and 600 ms have passed (the box is capped), or the app never answered (the level is then treated as unknown). Sending a second step from a stale level would overshoot, and the box only stops that at 200, not at our max intensity. A test holds the box's report back to prove it.
+- One step at a time. After a level step, nothing more is sent until the box's reported level has changed, or the app has answered and 4 s have passed with no change (the box is capped: it is accepted as the limit and nothing more is sent), or the app never answered (the level is then treated as unknown). Sending a second step from a stale level would overshoot, and the box only stops that at 200, not at our max intensity. Two tests hold the box's report back to prove it: one for 400 ms, one for 1.2 s. **Found on the real box (2026-12-18):** the wait used to be 600 ms, and a report later than that made the engine send the same relative step again from the old level, so a set of 50 gave 100 (`+5` gave `+10`, and up to three steps were possible). The level report from the box travels box, app, V4, and can take over a second. `dgctl.py level` is the second line of defence: it watches the channel for 2.5 s after the level shows and lowers it back to the asked-for level if it went above (also protects against an older server).
 - Steps are only sent when *we* change the goal (the base level, an item boundary, an override). A level that drifts because someone turned the wheel is adopted as the new base, not corrected.
 - After three steps toward one goal the box is taken to be capping the level, and the controller stops pushing and shows the level the box reports.
 - Connecting adopts the box's level as the base, so connecting never changes the output.
@@ -595,6 +595,6 @@ Still open (needs the box):
 
 ## 8. State of this repo
 
-Implemented: the relay, the engine, the controller connection, the web layer, persistence, the simulated app, and the page, with 295 passing Rust tests (and 101 for `dgctl.py`) and no compiler warnings. The release binary (about 7 MB) serves the page from its embedded copy. See `README.md` for how to run it.
+Implemented: the relay, the engine, the controller connection, the web layer, persistence, the simulated app, and the page, with 296 passing Rust tests (and 106 for `dgctl.py`) and no compiler warnings. The release binary (about 7 MB) serves the page from its embedded copy. See `README.md` for how to run it.
 
 Not done, and needing the box: the three checks listed in section 7 (items 8 and 12) and in the README. Everything else in section 7 is decided.

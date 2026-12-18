@@ -56,6 +56,10 @@ class Usage(Exception):
     """The command line is wrong."""
 
 
+# After a level change, watch the channel this long to see that it stayed where it was set (see verify_levels).
+VERIFY_SECS = 2.5
+
+
 class Refused(Exception):
     """A safe reason not to send the command."""
 
@@ -811,11 +815,40 @@ def refuse_if_held(con, chans, what):
                       % (what, where, HOLD_NAME.get(hold["kind"], hold["kind"]), fmt_time(hold["left"])))
 
 
+def verify_levels(con, r, args, checks):
+    """The safety net behind `level`: a level is a relative step on the box (there is no "set to N"), so a server that
+    sends a step twice (it did, when the box's report was late) leaves the channel above what was asked for, and it can
+    look right for a moment first. So after the change, watch for a few seconds, and if a channel has gone above its
+    target, lower it back to the target and say so. Only ever lowers, and only to the level that was asked for."""
+    if args.no_verify or not checks:
+        return
+    con.settle(args.verify)
+    for ch, target in checks:
+        now = con.base(ch)
+        if now == target:
+            continue
+        if held_channels(con, con.box_key, ch):
+            continue                          # a Backoff, Defer or Cooldown is moving it on purpose
+        label = "Channel %s" % ch
+        if now > target:
+            r.ok = False
+            print("WARNING: %s settled at %d, above the %d you asked for (the server stepped it up twice?). Lowering it back to %d."
+                  % (label, now, target, target), file=sys.stderr)
+            con.send("intensity", {"ch": ch, "target": target})
+            if con.wait_for(lambda s, ch=ch, t=target: con.base(ch) <= t):
+                print("%s is back at %d." % (label, con.base(ch)))
+            else:
+                print("%s is still at %d: lower it with the Stop button or `dgctl.py level %s %d`." % (label, con.base(ch), ch, target), file=sys.stderr)
+        else:
+            print("Note: %s is at %d now, below the %d it was set to (turned down on the box, or the box is holding it there)." % (label, now, target))
+
+
 def cmd_level(con, args):
     con.require_box("Setting a level")
     r = Result()
     relative = args.value.strip()[:1] in "+-" and len(args.value.strip()) > 1
     amount = parse_level(args.value)
+    checks = []
     for ch in parse_channels(args.channel):
         before = con.base(ch)
         if relative:
@@ -823,7 +856,7 @@ def cmd_level(con, args):
             if amount > 0:
                 refuse_if_held(con, ch, "Raising a level")
             guard_raise(args, "Channel %s %+d" % (ch, amount), target - before)
-            r.done(con, "bump", {"ch": ch, "delta": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d." % (ch, target, before))
+            ok = r.done(con, "bump", {"ch": ch, "delta": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d." % (ch, target, before))
         else:
             if amount < 0:
                 raise Usage("a level cannot be negative (use +5 or -5 to change it by an amount)")
@@ -832,7 +865,10 @@ def cmd_level(con, args):
                 refuse_if_held(con, ch, "Raising a level")
             guard_raise(args, "Channel %s to %d" % (ch, amount), target - before)
             note = " (channel %s is limited to %d, so that is as far as it goes)" % (ch, con.cap(ch)) if amount > con.cap(ch) else ""
-            r.done(con, "intensity", {"ch": ch, "target": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d.%s" % (ch, target, before, note))
+            ok = r.done(con, "intensity", {"ch": ch, "target": amount}, lambda s, ch=ch, t=target: s["channels"][ch]["base"] == t, "Channel %s base level %d, was %d.%s" % (ch, target, before, note))
+        if ok:
+            checks.append((ch, target))
+    verify_levels(con, r, args, checks)
     return EXIT_OK if r.ok else EXIT_FAILED
 
 
@@ -2185,6 +2221,8 @@ def build_parser():
     sp = add("level", cmd_level, "set a channel's base level, or change it with +N or -N")
     ch_arg(sp)
     sp.add_argument("value", help="30 sets it; +5 or -5 changes it")
+    sp.add_argument("--verify", type=float, default=VERIFY_SECS, metavar="SECONDS", help="how long to watch the level after changing it (default %(default)s); if it went above what you asked for, it is lowered back and the exit code is 1")
+    sp.add_argument("--no-verify", action="store_true", help="return as soon as the level shows, without watching it")
 
     for name, fn, h in (("play", cmd_play, "start or resume playlists (needs the box)"), ("pause", cmd_pause, "pause playlists"), ("halt", cmd_halt, "stop playlists and return to the start"),
                         ("next", cmd_skip("next"), "skip to the next item"), ("prev", cmd_skip("prev"), "go to the previous item (or the start of this one)")):

@@ -69,6 +69,7 @@ The server listens on the Wi-Fi address and `127.0.0.1` by default, so from anot
 - **`stop` is always allowed and needs nothing.** It sets every channel of every box to 0, stops every playlist and the session, cancels overrides, and clears what the boxes have queued (`stop --box <key>` does that for one box only). It works even when no box is connected. Put it where you can type it fast. It ends a Defer or Cooldown too; a Backoff keeps counting its minute, and `stop` says so.
 - **Nothing raises a held channel.** While [Backoff, Defer or Cooldown](#backoff-defer-and-cooldown) holds a channel, `level` upwards, `override` and `preset run` are refused (`... is held by Backoff (0:42 left) ... Nothing was sent.`). Lowering still works.
 - **Nothing is sent when the box is not ready.** `play`, `level`, `override` and `session start` check first and say `needs the box ... Nothing was sent.`
+- **A level is watched after it is set.** `level` keeps an eye on the channel for a few seconds and lowers it back, with a warning and exit code 1, if it climbs above what you asked for (see [Levels](#levels)).
 - **Big raises need `--yes`.** A single command that raises a level (or an override) by more than **30** is refused with an explanation. Check the number, and add `--yes` (or `-y`) if you mean it. Lowering never needs it. This catches typos like `level A 80` when you meant `8`. The same goes for ending a Backoff early when base is more than 30 (it jumps straight back), for a `defer` set to go above the current level, and for moving a running Defer up.
 - **The server's own limits still apply.** It clamps every level to 0 and the max intensity (default 200, change with `max`), and for each channel to the limit the app reports for it, whichever is lower; `status` shows an app limit when it is below the max. The box has its own soft limit as well, which the lowest of these respects.
 - **Loading never starts anything.** `load` and `session load` leave things stopped. A playlist holds no level; a **session** does: `session load` sets the base level of every channel of every connected box that the session has one for, held to the channel's limit. A load that would raise a level by more than 30 is refused unless you add `--yes`, like any other big raise, and says which channel.
@@ -149,10 +150,13 @@ Only devices that are connected over Bluetooth are listed. A box the program has
 | --- | --- |
 | `level <ch> <N>` | Set the base level, for example `level A 20` or `level both 0`. |
 | `level <ch> +N` / `-N` | Change it by an amount, for example `level B -5`. |
+| `level ... --verify SECONDS` / `--no-verify` | How long to keep watching the level after it shows (default 2.5 s), or not to. See below. |
 | `max [N]` | Show, or set, the max intensity (1 to 200). It is saved, and a channel above it is lowered. |
 | `stop` | **Emergency stop** (see Safety). |
 
 The server moves the box's level one step at a time and the printed line confirms the *base* you asked for. `status` shows the output while it catches up.
+
+**`level` watches what it set.** The box can only be told "add N" (there is no "set to N"), so a server that sends a step twice leaves the channel above what you asked for, and it can look right for a moment first (seen on a real box: set 50, got 100; the server now guards against it, and this is the second line of defence, which also covers an older server). After the level shows, `level` keeps watching for 2.5 seconds (`--verify SECONDS` to change, `--no-verify` to skip; `level both` watches both channels together). If a channel has gone **above** what you asked for, it prints `WARNING: Channel A settled at 100, above the 50 you asked for ...` on stderr, lowers it back to the level you asked for, and exits **1**. It only ever lowers, and only to your number: if something else raises the same channel in those seconds (a phone button, a Pawprint rule, the wheel on the box), `level` will lower it too, so use `--no-verify` when you expect that. A channel that ends up *below* what you set is only noted (`Note: ...`), and a channel held by Backoff, Defer or Cooldown is not checked.
 
 ### Playing
 
@@ -492,7 +496,7 @@ Notes for scripts:
 | Code | Meaning |
 | --- | --- |
 | 0 | Done, and the state showed it |
-| 1 | Not done: the box is not ready, `--detect` found no device, a safety check refused, the name was not found, or the server did not show the change in time |
+| 1 | Not done: the box is not ready, `--detect` found no device, a safety check refused, the name was not found, the server did not show the change in time, or `level` found the channel had gone above what you asked for and lowered it back |
 | 2 | The command line was wrong (the message says how) |
 | 3 | Could not connect to the server, or the connection was lost |
 
@@ -510,6 +514,7 @@ Notes for scripts:
 | `paw connect` keeps trying | It has to be switched on and in range. A link that drops often is usually a weak signal: `paw list` shows the signal and any missed readings. |
 | `The rule was not saved: ...` (printed by `paw rule add` or `set`) | The server's reason: a rule needs one to six triggers and a Pawprint that is saved. |
 | `Sent, but the server's state did not change as expected.` | The server did not apply it. Run `status`, and check the server's terminal or its log in `~/.logs/dg-lab-websocket/`. Try a longer `--timeout` if the box is slow to answer. |
+| `WARNING: Channel A settled at 100, above the 50 you asked for ...` (exit 1) | The server stepped the level up more than once. `level` lowered it back to 50 (the next line says `is back at 50`). If it says it is still above, lower it with `stop` or `level A 50`. Update the server (`scripts/service/install.sh --build`) if it was installed before 2026-12-18; if it still happens on a current server, that is a bug to look into. |
 | `would raise the level by N at once ... --yes` | The safety check on big raises. Check the number. |
 | `... channel A is held by Backoff (0:42 left), so nothing can raise it yet.` | Wait, or `end-early`. |
 | `Defer cannot replace Cooldown, which is holding every channel.` | A stronger button is in effect. `end-early` it first, or let it run. |

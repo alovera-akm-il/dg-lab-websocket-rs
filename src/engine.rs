@@ -48,10 +48,12 @@ const OVERRIDE_CHUNK_FRAMES: usize = 100;
 const MAX_DT_MS: u64 = 500;
 /// A level step the app never answers is given up on after this long.
 const STEP_TIMEOUT: Duration = Duration::from_millis(1500);
-/// The app answered a level step but the box's level did not change (it is capped): wait this long for a late report
-/// before judging it. The next step is never sent from a level the box has not yet reported, because two steps for one
-/// change would overshoot, and only the box's own limit of 200 would stop that, not our max intensity.
-const AFTER_ANSWER: Duration = Duration::from_millis(600);
+/// The app answered a level step but the box's reported level has not changed: wait this long for a late report before
+/// judging it. A step is relative (there is no "set level N"), so the next one is never sent from a level the box has not
+/// yet reported: the box may already have applied the first, and a second would add to it (set 50, get 100), and only the
+/// box's own limit of 200 would stop that, not our max intensity. If nothing moves in this time the box is taken to be
+/// holding the level (capped), and nothing more is sent.
+const AFTER_ANSWER: Duration = Duration::from_millis(4000);
 /// Level steps tried toward one goal before accepting that the box is capping it.
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -1190,8 +1192,16 @@ impl Engine {
             if let Some(sent) = c.inflight {
                 let waited = now.saturating_duration_since(sent);
                 if c.answered && waited >= AFTER_ANSWER {
-                    c.inflight = None; // answered, and the level did not move: the box is holding it
-                } else if waited >= STEP_TIMEOUT {
+                    // answered, and the level did not move for a long while: the box is holding it. Do not step again
+                    // from the level we know, which may only be stale, since the first step may already have landed.
+                    c.inflight = None;
+                    if !c.reached && !c.limited && c.level.is_some_and(|l| Some(l) != c.goal_sent) {
+                        warn!("{name} stays at {} instead of {goal}; treating that as the box's limit", c.level.unwrap_or(0));
+                        c.limited = true;
+                        self.dirty = true;
+                    }
+                    continue;
+                } else if !c.answered && waited >= STEP_TIMEOUT {
                     // no answer at all: we cannot trust the level we know, so wait for a fresh report
                     warn!("{name} did not answer a level step");
                     c.inflight = None;

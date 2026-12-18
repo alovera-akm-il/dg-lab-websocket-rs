@@ -2044,3 +2044,22 @@ fn when_there_is_no_address_the_page_is_told_why_once_and_the_code_stays_on_wifi
     s.ui("setRemote", json!({ "on": false }));
     assert!(s.state()["remote"]["note"].is_null());
 }
+
+#[test]
+fn a_report_later_than_the_app_answer_window_does_not_make_a_second_step() {
+    // Seen on the real box: set 50 and get 80 or 100. The step is relative (add intensity), the app answers it, and the
+    // box's own level report follows a moment later. If that report takes longer than AFTER_ANSWER, the engine used to
+    // decide the box was holding the level and sent the same step again from the old level, so the box went past the goal.
+    let mut s = Sim::new();
+    s.attach(0, 0);
+    s.run(200);
+    s.hold_reports = true;
+    s.ui("intensity", json!({ "ch": "A", "target": 50 }));
+    assert_eq!(s.ops(3, 0).iter().map(|d| d["v"].as_i64().unwrap()).collect::<Vec<_>>(), vec![50]);
+    s.run(1200); // answered, but the report is later than 600 ms
+    assert_eq!(s.ops(3, 0).len(), 1, "no second step while the report is still on its way; the box is at {}", s.levels[0]);
+    s.release_report();
+    s.run(2000);
+    assert_eq!(s.levels[0], 50, "the box ends where it was asked to");
+    assert_eq!(s.ops(3, 0).len(), 1);
+}

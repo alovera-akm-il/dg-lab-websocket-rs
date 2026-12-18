@@ -13,6 +13,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -101,12 +102,16 @@ def frame(opcode, payload, fin=True, chunks=None):
     return head + payload
 
 
+dgctl.VERIFY_SECS = 0.3   # the real default is longer; the tests do not need to wait for it
+
+
 class FakeConsole:
     def __init__(self, link="ready", chunked=False, ping=False, pad=0, multi=False, paw=True):
         self.state = make_multi_state() if multi else make_state(link)
         self.paw = make_paw() if paw else None
         self.pending_scan = False
         self.next_rule = 1
+        self.late_extra = 0         # a server that steps a level up again a moment after it was set (the bug being guarded against)
         self.received = []          # commands the client sent, as {"cmd","arg"}
         self.chunked, self.ping, self.pad = chunked, ping, pad
         self.sock = socket.socket()
@@ -161,6 +166,8 @@ class FakeConsole:
                         self.received.append(msg)
                         self.apply(msg["cmd"], msg["arg"])
                         self.push(conn)
+                        if self.late_extra and msg["cmd"] in ("bump", "intensity"):
+                            self.after_step(conn, msg["arg"]["ch"])
                         if self.pending_scan:
                             self.pending_scan = False
                             self.paw["scan"] = {"running": False, "found": FOUND}
@@ -173,6 +180,17 @@ class FakeConsole:
             pass
         finally:
             conn.close()
+
+    def after_step(self, conn, ch):
+        def again():
+            time.sleep(0.1)
+            c = self.state["channels"][ch]
+            c["base"] = min(c["cap"], c["base"] + self.late_extra)
+            try:
+                self.push(conn)
+            except OSError:
+                pass
+        threading.Thread(target=again, daemon=True).start()
 
     @staticmethod
     def take(buf):
@@ -447,6 +465,47 @@ class Commands(unittest.TestCase):
         self.assertIn("base level 25, was 20", out)
         self.assertEqual([m["cmd"] for m in self.sent()], ["intensity", "bump"])
         self.assertEqual(self.sent()[1]["arg"], {"ch": "A", "delta": 5})
+
+    def test_a_level_that_climbs_again_after_it_showed_is_lowered_back(self):
+        self.c.late_extra = 50                     # set 50, and a moment later the server has added 50 more
+        code, out, err = run(["level", "A", "50", "--yes"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("settled at 100, above the 50 you asked for", err)
+        self.assertIn("is back at 50", out)
+        self.assertEqual(self.c.state["channels"]["A"]["base"], 50)
+        self.assertEqual([m["arg"] for m in self.sent() if m["cmd"] == "intensity"], [{"ch": "A", "target": 50}, {"ch": "A", "target": 50}])
+
+    def test_a_relative_change_that_doubles_is_lowered_to_what_was_asked(self):
+        self.c.state["channels"]["A"]["base"] = 15
+        self.c.late_extra = 5
+        code, _, err = run(["level", "A", "+5"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("settled at 25, above the 20", err)
+        self.assertEqual(self.c.state["channels"]["A"]["base"], 20)
+
+    def test_the_safety_net_only_ever_lowers(self):
+        self.c.state["channels"]["A"]["base"] = 20
+        self.c.late_extra = -10                    # something turns it down after the change: say so, do not push it back up
+        code, out, _ = run(["level", "A", "30"], self.c)
+        self.assertEqual(code, 0)
+        self.assertIn("below the 30", out)
+        self.assertEqual([m["cmd"] for m in self.sent()], ["intensity"])
+
+    def test_a_level_that_stays_put_prints_nothing_extra_and_no_verify_skips_the_watch(self):
+        code, out, err = run(["level", "A", "20"], self.c)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.strip().splitlines(), ["Channel A base level 20, was 0."])
+        self.c.late_extra = 50
+        code, _, err = run(["level", "A", "30", "--no-verify"], self.c)
+        self.assertEqual((code, err), (0, ""))
+
+    def test_both_channels_are_watched_together(self):
+        self.c.late_extra = 10
+        code, _, err = run(["level", "both", "10"], self.c)
+        self.assertEqual(code, dgctl.EXIT_FAILED)
+        self.assertIn("Channel A settled at 20", err)
+        self.assertIn("Channel B settled at 20", err)
+        self.assertEqual([self.c.state["channels"][c]["base"] for c in "AB"], [10, 10])
 
     def test_big_raise_needs_yes_and_sends_nothing(self):
         code, _, err = run(["level", "A", "80"], self.c)
