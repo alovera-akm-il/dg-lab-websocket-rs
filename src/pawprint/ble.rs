@@ -161,6 +161,10 @@ impl Link for BleLink {
         Box::pin(async move { self.p.is_connected().await.unwrap_or(false) })
     }
 
+    fn rssi(&mut self) -> BoxFuture<'_, Option<i16>> {
+        Box::pin(async move { self.p.properties().await.ok().flatten().and_then(|p| p.rssi) })
+    }
+
     fn close(&mut self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let _ = self.p.disconnect().await;

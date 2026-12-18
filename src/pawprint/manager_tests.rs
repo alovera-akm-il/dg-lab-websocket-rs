@@ -618,7 +618,80 @@ async fn a_keepalive_asks_for_the_raw_reports_again_while_connected() {
     let raw = proto::raw_sensor().to_vec();
     let n = world.written(A).iter().filter(|w| **w == raw).count();
     assert!(n >= 4, "the first ask plus several keepalives, got {n}");
+    // each keepalive also sends the light colour
+    let colour = proto::lights(proto::RESTING_COLOUR).to_vec();
+    let c = world.written(A).iter().filter(|w| **w == colour).count();
+    assert!(c >= 3, "a colour command with the keepalives, got {c}");
     h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn a_keepalive_leaves_the_identify_flash_alone() {
+    let world = SimControl::new(&[A]);
+    world.power(A, true);
+    let dir = temp_dir("keepalive-flash");
+    fs::write(store::path(&dir), SAVED_A).unwrap();
+    let timing = Timing { keepalive: Duration::from_millis(40), ..fast() };
+    let h = spawn(dir, Arc::new(SimBackend::new(world.clone())), timing, None);
+    until(&h, "connected", 3, |s| status(s, A) == "connected").await;
+    h.tx.send(PawCmd::Identify { id: A.into() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // between the white (7) and the colour put back by Identify itself, no keepalive colour went out
+    let w = world.written(A);
+    let white = w.iter().position(|x| *x == proto::lights(7).to_vec()).expect("the flash was sent");
+    let colour = proto::lights(proto::RESTING_COLOUR).to_vec();
+    assert!(!w[white..].contains(&colour), "the keepalive put the colour back during the flash: {w:?}");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[tokio::test]
+async fn keepalives_are_counted_for_the_log_of_a_drop() {
+    let world = SimControl::new(&[A]);
+    world.power(A, true);
+    let dir = temp_dir("keepalive-count");
+    fs::write(store::path(&dir), SAVED_A).unwrap();
+    let timing = Timing { keepalive: Duration::from_millis(40), ..fast() };
+    let h = spawn(dir, Arc::new(SimBackend::new(world.clone())), timing, None);
+    until(&h, "connected", 3, |s| status(s, A) == "connected").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    // the page's list does not change for a keepalive, and the sent count is what the drop line reports
+    assert_eq!(status(&snap(&h), A), "connected");
+    h.tx.send(PawCmd::Shutdown).unwrap();
+}
+
+#[test]
+fn a_drop_is_logged_with_what_led_up_to_it() {
+    let now = Instant::now();
+    let at = |ms: u64| now - Duration::from_millis(ms);
+    let mut d = Dev::new(SavedPaw { addr: A.into(), name: "Left Wrist".into(), auto: true });
+    d.fresh_link(at(3100));
+    let still = Sample { seq: 0, button: false, acc: 1, x: 0, y: 0, z: 66, volt: 80 };
+    // a reading every 100 ms, with one wait of 400 ms
+    for ms in [3000, 2900, 2800, 2700, 2300, 2200, 2100, 2000, 1900, 1800, 1700, 1600] {
+        d.note_report(&still, false, at(ms));
+    }
+    d.note_report(&Sample { acc: 90, ..still }, true, at(1500));
+    d.note_report(&still, false, at(1400));
+    d.pings = 2;
+    d.ping_failed = 1;
+    d.last_ping = Some(at(5000));
+    d.link_rssi = Some((-81, at(5000)));
+    let line = d.drop_detail(now, (1, 1), true);
+    for want in [
+        "last reading 1.4 s ago",
+        "longest wait between readings was 400 ms and 1 were over 250 ms",
+        "movement 1 (last moved 1.5 s ago, last pressed 1.5 s ago)",
+        "signal -81 dBm, read 5 s ago",
+        "keepalives 2 sent, 1 failed, last 5.0 s ago",
+        "other Pawprints: 1 connected, 1 connecting",
+        "looking for Pawprints: yes",
+    ] {
+        assert!(line.contains(want), "missing {want:?} in: {line}");
+    }
+    // a fresh link forgets all of it
+    d.fresh_link(now);
+    let line = d.drop_detail(now, (0, 0), false);
+    assert!(line.contains("last pressed never") && line.contains("signal not known") && line.contains("keepalives 0 sent"), "{line}");
 }
 
 // ---------- stacking, and editing live ----------

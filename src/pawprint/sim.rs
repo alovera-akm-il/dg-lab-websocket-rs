@@ -168,6 +168,10 @@ impl Link for SimLink {
         Box::pin(async move { self.world.with(&self.addr, |d| d.on && d.held).unwrap_or(false) })
     }
 
+    fn rssi(&mut self) -> BoxFuture<'_, Option<i16>> {
+        Box::pin(async move { self.world.with(&self.addr, |d| d.rssi) })
+    }
+
     fn close(&mut self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.world.with(&self.addr, |d| d.held = false);

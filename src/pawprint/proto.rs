@@ -79,6 +79,9 @@ pub fn raw_sensor() -> [u8; 17] {
     command_50(1, 0xD0, &[0x01])
 }
 
+/// The colour the lights rest on (yellow): what `50` sets and what Identify and the keepalive put back.
+pub const RESTING_COLOUR: u8 = 1;
+
 /// Shoulder lights: a steady colour (0 off, 1 yellow, 2 red, 3 purple, 4 blue, 5 cyan, 6 green, 7 white).
 pub fn lights(colour: u8) -> [u8; 2] {
     [0x70, colour.min(7)]

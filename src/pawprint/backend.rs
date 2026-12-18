@@ -42,5 +42,9 @@ pub trait Link: Send {
     fn write<'a>(&'a mut self, data: &'a [u8]) -> BoxFuture<'a, Result<(), String>>;
     /// Whether the system still says the device is connected.
     fn alive(&mut self) -> BoxFuture<'_, bool>;
+    /// The signal strength the system last had for the device, if it has one (kept for the log of a drop).
+    fn rssi(&mut self) -> BoxFuture<'_, Option<i16>> {
+        Box::pin(async { None })
+    }
     fn close(&mut self) -> BoxFuture<'_, ()>;
 }

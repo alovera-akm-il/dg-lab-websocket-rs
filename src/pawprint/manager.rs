@@ -112,7 +112,8 @@ pub struct Timing {
     /// No report for this long and the link is dropped, even if the system still says connected.
     pub dead: Duration,
     pub publish_every: Duration,
-    /// How often the raw-report command is sent again while connected. A Pawprint that hears nothing for a while may hang up.
+    /// How often the raw-report command and the light colour are sent again while connected. A Pawprint that hears nothing from us
+    /// for a while may hang up.
     pub keepalive: Duration,
     /// How often a Pawprint that was lost a moment ago is looked for, for the first two minutes (then `watch_every`).
     pub recover_every: Duration,
@@ -128,7 +129,7 @@ impl Default for Timing {
             silence: Duration::from_millis(proto::SILENCE_MS),
             dead: Duration::from_secs(5),
             publish_every: Duration::from_millis(250),
-            keepalive: Duration::from_secs(15),
+            keepalive: Duration::from_secs(8),
             recover_every: Duration::from_millis(1500),
         }
     }
@@ -180,11 +181,83 @@ struct Dev {
     reports: u64,
     missed: u64,
     error: Option<String>,
+    // what led up to a drop, for the log (reset when a link comes up)
+    last_report: Option<Instant>,
+    last_move: Option<Instant>,
+    last_press: Option<Instant>,
+    last_acc: u8,
+    /// How long between reports, for the last ten seconds: `(when it arrived, milliseconds since the one before)`.
+    gaps: VecDeque<(Instant, u64)>,
+    pings: u32,
+    ping_failed: u32,
+    last_ping: Option<Instant>,
+    /// The signal strength the system gave at a keepalive, and when.
+    link_rssi: Option<(i16, Instant)>,
 }
+
+/// Movement at or above this counts as the Pawprint being moved (the rules' default for "still" is below 4).
+const MOVED: u8 = 4;
 
 impl Dev {
     fn new(saved: SavedPaw) -> Self {
-        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, prev_button: false, up_at: None, lost_at: None, reports: 0, missed: 0, error: None }
+        Dev { saved, status: Status::Waiting, battery: None, rssi: None, last_seen: None, link: None, held_off: false, last_seq: None, prev_button: false, up_at: None, lost_at: None, reports: 0, missed: 0, error: None,
+            last_report: None, last_move: None, last_press: None, last_acc: 0, gaps: VecDeque::new(), pings: 0, ping_failed: 0, last_ping: None, link_rssi: None }
+    }
+
+    /// Forgets the history of the last link.
+    fn fresh_link(&mut self, now: Instant) {
+        self.last_seq = None;
+        self.reports = 0;
+        self.missed = 0;
+        self.last_report = Some(now);
+        self.last_move = Some(now);
+        self.last_press = None;
+        self.last_acc = 0;
+        self.gaps.clear();
+        self.pings = 0;
+        self.ping_failed = 0;
+        self.last_ping = None;
+        self.link_rssi = None;
+    }
+
+    /// One report in: the gaps, the last movement and the last press.
+    fn note_report(&mut self, s: &Sample, rise: bool, now: Instant) {
+        if let Some(t) = self.last_report {
+            self.gaps.push_back((now, now.duration_since(t).as_millis() as u64));
+        }
+        while self.gaps.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(10)) {
+            self.gaps.pop_front();
+        }
+        self.last_report = Some(now);
+        self.last_acc = s.acc;
+        if s.acc >= MOVED {
+            self.last_move = Some(now);
+        }
+        if rise {
+            self.last_press = Some(now);
+        }
+    }
+
+    /// What was going on when the link went, as one line for the log. `others` is how many other Pawprints are connected and how many
+    /// are being connected; `scanning` is whether a look for Pawprints was running.
+    fn drop_detail(&self, now: Instant, others: (usize, usize), scanning: bool) -> String {
+        let ago = |t: Option<Instant>| t.map_or("never".to_string(), |t| format!("{:.1} s ago", now.duration_since(t).as_secs_f64()));
+        let worst = self.gaps.iter().map(|g| g.1).max().unwrap_or(0);
+        let slow = self.gaps.iter().filter(|g| g.1 > 250).count();
+        let signal = self.link_rssi.map_or("not known".to_string(), |(r, t)| format!("{r} dBm, read {:.0} s ago", now.duration_since(t).as_secs_f64()));
+        format!(
+            "last reading {}; in the 10 s before, the longest wait between readings was {worst} ms and {slow} were over 250 ms; movement {} (last moved {}, last pressed {}); signal {signal}; keepalives {} sent, {} failed, last {}; other Pawprints: {} connected, {} connecting; looking for Pawprints: {}",
+            ago(self.last_report),
+            self.last_acc,
+            ago(self.last_move),
+            ago(self.last_press),
+            self.pings,
+            self.ping_failed,
+            ago(self.last_ping),
+            others.0,
+            others.1,
+            if scanning { "yes" } else { "no" },
+        )
     }
 }
 
@@ -193,6 +266,8 @@ enum Internal {
     Up { addr: String, epoch: u64 },
     Report { addr: String, epoch: u64, report: Report },
     Down { addr: String, epoch: u64, reason: String, was_up: bool },
+    /// A keepalive was sent: whether the writes worked, and the signal strength the system had.
+    Ping { addr: String, epoch: u64, ok: bool, rssi: Option<i16> },
 }
 
 struct Manager {
@@ -403,7 +478,7 @@ impl Manager {
                     let w = l.write.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_secs(2)).await;
-                        let _ = w.send(proto::lights(1).to_vec());
+                        let _ = w.send(proto::lights(proto::RESTING_COLOUR).to_vec());
                     });
                 }
             }
@@ -542,9 +617,7 @@ impl Manager {
                     let d = &mut self.devs[i];
                     d.status = Status::Connected;
                     d.error = None;
-                    d.last_seq = None;
-                    d.reports = 0;
-                    d.missed = 0;
+                    d.fresh_link(now);
                     d.last_seen = Some(now);
                     d.up_at = Some(now);
                     d.lost_at = None;
@@ -559,8 +632,27 @@ impl Manager {
                     Report::Other(b) => debug!("Pawprint {:?} sent something this program does not use: {:02x?}", self.devs[i].saved.name, b),
                 }
             }
+            Internal::Ping { addr, epoch, ok, rssi } => {
+                if let Some(i) = self.live_index(&addr, epoch) {
+                    let d = &mut self.devs[i];
+                    d.pings += 1;
+                    d.ping_failed += u32::from(!ok);
+                    d.last_ping = Some(now);
+                    if let Some(r) = rssi {
+                        d.link_rssi = Some((r, now));
+                    }
+                    debug!("keepalive to {:?}: {}, signal {:?}", d.saved.name, if ok { "sent" } else { "a write failed" }, rssi);
+                }
+                // nothing the page shows has changed
+                return;
+            }
             Internal::Down { addr, epoch, reason, was_up } => {
                 if let Some(i) = self.live_index(&addr, epoch) {
+                    let others = (
+                        self.devs.iter().enumerate().filter(|(j, o)| *j != i && o.status == Status::Connected).count(),
+                        self.devs.iter().enumerate().filter(|(j, o)| *j != i && o.status == Status::Connecting).count(),
+                    );
+                    let detail = self.devs[i].drop_detail(now, others, self.scanning);
                     let d = &mut self.devs[i];
                     d.link = None;
                     let requested = d.held_off;
@@ -569,7 +661,7 @@ impl Manager {
                     let lived = d.up_at.take().map_or(0, |t| now.duration_since(t).as_secs());
                     if was_up && !requested {
                         d.lost_at = Some(now);
-                        warn!("Pawprint {:?} lost its link after {lived} s ({} readings, {} missed, battery {:?}): {reason}", d.saved.name, d.reports, d.missed, d.battery);
+                        warn!("Pawprint {:?} lost its link after {lived} s ({} readings, {} missed, battery {:?}): {reason}. Before it went: {detail}", d.saved.name, d.reports, d.missed, d.battery);
                         self.lost_link(&addr);
                     } else if !was_up && !requested {
                         info!("Pawprint {:?} did not connect: {reason}", d.saved.name);
@@ -595,6 +687,7 @@ impl Manager {
         d.reports += 1;
         let (addr, rise) = (d.saved.addr.clone(), s.button && !d.prev_button);
         d.prev_button = s.button;
+        d.note_report(&s, rise, _now);
         if self.events.receiver_count() > 0 {
             let r = s.row();
             let _ = self.events.send(Arc::from(json!({ "t": "paw", "id": addr, "s": r }).to_string()));
@@ -688,19 +781,37 @@ async fn run_link(
     let mut check_at = last + t.silence;
     let mut keepalive = tokio::time::interval_at(tokio::time::Instant::now() + t.keepalive, t.keepalive);
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // while Identify's white is showing, the keepalive leaves the lights alone
+    let mut flash_until = Instant::now();
     loop {
         tokio::select! {
             _ = keepalive.tick() => {
-                if let Err(e) = link.write(&proto::raw_sensor()).await { debug!("keepalive to {addr} failed: {e}"); }
+                // the raw-report command again, and the light colour, so the Pawprint hears two kinds of command from us
+                let mut ok = true;
+                if let Err(e) = link.write(&proto::raw_sensor()).await {
+                    debug!("keepalive to {addr} failed: {e}");
+                    ok = false;
+                }
+                if Instant::now() >= flash_until
+                    && let Err(e) = link.write(&proto::lights(proto::RESTING_COLOUR)).await
+                {
+                    debug!("keepalive colour to {addr} failed: {e}");
+                    ok = false;
+                }
+                let rssi = link.rssi().await;
+                let _ = tx.send(Internal::Ping { addr: addr.clone(), epoch, ok, rssi });
             }
             _ = &mut stop => {
                 link.close().await;
                 return down("disconnected".into(), true);
             }
-            w = write_rx.recv() => if let Some(b) = w
-                && let Err(e) = link.write(&b).await
-            {
-                debug!("write to {addr} failed: {e}");
+            w = write_rx.recv() => if let Some(b) = w {
+                if b == proto::lights(7) {
+                    flash_until = Instant::now() + Duration::from_millis(2500);
+                }
+                if let Err(e) = link.write(&b).await {
+                    debug!("write to {addr} failed: {e}");
+                }
             },
             ev = link.next() => match ev {
                 LinkEvent::Data(d) => {
